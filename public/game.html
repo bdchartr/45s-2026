@@ -1214,6 +1214,7 @@
   </div>
 
   <script src="js/api.js"></script>
+  <script src="js/sequencer.js"></script>
   <script src="player-modal.js"></script>
   <script>
     window.APP_BASE_PATH  = '/45';
@@ -1238,11 +1239,12 @@
       pollFailCount: 0,
       joinAttempted: false,     // S5: true after auto-join attempt (prevents retry loops)
       renderedTrickCards: { north: null, south: null, west: null, east: null },
-      trickAnimation: null,
-      trickAnimationTimers: [],
-      lastAnimatedTrickKey: null,
-      maxEventSeq: 0,
-      lastDealSeq: 0,
+      trickDisplay: null,        // sweep-step display override for the center felt
+      dealMaskedSides: null,     // Set of sides hidden while a deal step is pending/running
+      pendingFlyCards: [],       // local card-flight elements awaiting their card_played echo
+      presentationInit: false,   // true once the presented-seq cursor is initialised
+      enqueuedSeq: 0,            // highest event seq turned into a presentation step
+      presentedSeq: 0,           // highest event seq whose step has started (the horizon)
       bidSubPhase: null,
       inRejectLoop: false,
       currentHighBid: null,
@@ -1253,6 +1255,12 @@
       basePath:     app.basePath,
       getCsrfToken: function () { return app.csrf; },
     });
+
+    // The presentation sequencer (js/sequencer.js) owns every animation and
+    // modal on this page. New server events become queued steps that run
+    // strictly in order; all presentation timers are registered with it so a
+    // hard refresh can tear everything down with sequencer.cancelAll().
+    const sequencer = FF.createSequencer();
 
     const SUIT_SYM  = { C: '♣', D: '♦', H: '♥', S: '♠' };
     const SUIT_NAME = { C: 'Clubs', D: 'Diamonds', H: 'Hearts', S: 'Spades' };
@@ -1442,10 +1450,81 @@
       card.appendChild(previewRow);
     }
 
-    function clearTrickAnimationTimers() {
-      while (app.trickAnimationTimers.length > 0) {
-        window.clearTimeout(app.trickAnimationTimers.pop());
+    // -------------------------------------------------------------------------
+    // Presentation horizon
+    //
+    // The sequencer presents events one step at a time. app.presentedSeq is
+    // the "horizon": the highest event seq whose presentation step has
+    // started. Everything the board derives from the event log (trick table,
+    // kitty, bid badges, hand counts) reads only presented events, so a poll
+    // arriving mid-animation appends steps instead of re-rendering over them.
+    // -------------------------------------------------------------------------
+
+    /** Advance the presented-events horizon to include this event. */
+    function presentEvent(ev) {
+      const seqNo = Number(ev.seq_no) || 0;
+      if (seqNo > app.presentedSeq) app.presentedSeq = seqNo;
+    }
+
+    /** The slice of the event log the presentation layer has caught up to. */
+    function presentedEvents() {
+      return app.events.filter(function (e) { return Number(e.seq_no) <= app.presentedSeq; });
+    }
+
+    /** True when a hand_dealt event exists that hasn't been presented yet. */
+    function handDealtPending() {
+      for (let i = app.events.length - 1; i >= 0; i--) {
+        if (app.events[i].event_type === 'hand_dealt') {
+          return Number(app.events[i].seq_no) > app.presentedSeq;
+        }
       }
+      return false;
+    }
+
+    /**
+     * Hard teardown of the presentation layer: cancel every queued/running
+     * step and timer, drop transient DOM, and snap the presented cursor to
+     * the newest event so the next render shows the live server state.
+     * Used by the Refresh button and when a huge event backlog arrives.
+     */
+    function hardResetPresentation() {
+      sequencer.cancelAll();
+      while (app.pendingFlyCards.length > 0) retireFlyCard(app.pendingFlyCards[0], true);
+      app.trickDisplay = null;
+      app.dealMaskedSides = null;
+      removeTrickCollectionCards();
+      // Sweep any transient flight cards whose removal timers were cancelled
+      Array.from(document.querySelectorAll('body > .fly-card, body > .fly-deal-card')).forEach(function (el) {
+        el.remove();
+      });
+      const maxSeq = latestEventSeq(app.events);
+      app.enqueuedSeq = maxSeq;
+      app.presentedSeq = maxSeq;
+      app.presentationInit = true;
+      renderBoard();
+    }
+
+    /**
+     * Retire a local card-flight element (from the viewer's own play).
+     * Normally called by the card_played echo step once the real table card
+     * is rendered underneath — this is the local-flight/event dedupe. With
+     * `immediate` (rejection or teardown) the element is removed outright.
+     */
+    function retireFlyCard(pending, immediate) {
+      const idx = app.pendingFlyCards.indexOf(pending);
+      if (idx === -1) return; // already retired
+      app.pendingFlyCards.splice(idx, 1);
+      const el = pending.el;
+      if (!el || !el.parentNode) return;
+      if (immediate) {
+        el.parentNode.removeChild(el);
+        return;
+      }
+      el.style.transition = 'opacity 0.12s ease';
+      el.style.opacity = '0';
+      sequencer.setTimeout(function () {
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }, 130);
     }
 
     function removeTrickCollectionCards() {
@@ -1477,73 +1556,44 @@
       return TRICK_WINNER_EVENT_TYPES.indexOf(String(name || '')) !== -1;
     }
 
-    function deriveLatestCompletedTrick() {
-      const emptyTable = { north: null, south: null, east: null, west: null };
-      let current = [];
-      let latest = null;
-
-      for (let i = 0; i < app.events.length; i++) {
+    /**
+     * Build the completed trick belonging to a trick-winner event: the (up
+     * to) four card_played events immediately preceding it, keyed by
+     * viewer-relative side, plus the winning seat/side.
+     */
+    function buildTrickForWinnerEvent(winnerEvent) {
+      const winnerSeq = Number(winnerEvent.seq_no);
+      const plays = [];
+      for (let i = app.events.length - 1; i >= 0; i--) {
         const ev = app.events[i];
-        if (ev.event_type === 'hand_dealt') {
-          current = [];
-          continue;
-        }
+        if (Number(ev.seq_no) >= winnerSeq) continue;
+        if (ev.event_type === 'hand_dealt' || isTrickWinnerEventType(ev.event_type)) break;
         if (ev.event_type !== 'card_played') continue;
-
-        current.push({
+        plays.push({
           seat: Number(ev.actor_seat),
           card: String(ev.payload && ev.payload.card ? ev.payload.card : '?'),
-          seq: Number(ev.seq_no),
         });
-
-        if (current.length !== 4) continue;
-
-        let winnerEvent = null;
-        for (let j = i + 1; j < app.events.length; j++) {
-          const next = app.events[j];
-          if (next.event_type === 'hand_dealt' || next.event_type === 'card_played') break;
-          if (isTrickWinnerEventType(next.event_type)) {
-            winnerEvent = next;
-            break;
-          }
-        }
-
-        if (winnerEvent) {
-          const winnerSeat = asIntOrNull(winnerEvent.payload && (winnerEvent.payload.winner_seat ?? winnerEvent.payload.winning_seat));
-          const winnerSide = winnerSeat === null ? null : sideForSeat(winnerSeat);
-          const table = { north: null, south: null, east: null, west: null };
-          current.forEach(function (play) {
-            const side = sideForSeat(play.seat);
-            if (side) table[side] = play.card;
-          });
-
-          latest = {
-            key: String((winnerEvent.payload && winnerEvent.payload.trick_number) ?? current[0].seq) + ':' + String(winnerEvent.seq_no),
-            winnerSeat: winnerSeat,
-            winnerSide: winnerSide,
-            winnerSeq: Number(winnerEvent.seq_no),
-            trickNumber: asIntOrNull(winnerEvent.payload && winnerEvent.payload.trick_number),
-            table: table,
-          };
-        }
-
-        current = [];
+        if (plays.length === 4) break;
       }
 
-      return latest || { key: null, winnerSeat: null, winnerSide: null, winnerSeq: 0, trickNumber: null, table: emptyTable };
+      const winnerSeat = asIntOrNull(winnerEvent.payload && (winnerEvent.payload.winner_seat ?? winnerEvent.payload.winning_seat));
+      const table = { north: null, south: null, east: null, west: null };
+      plays.forEach(function (play) {
+        const side = sideForSeat(play.seat);
+        if (side) table[side] = play.card;
+      });
+
+      return {
+        winnerSeat: winnerSeat,
+        winnerSide: winnerSeat === null ? null : sideForSeat(winnerSeat),
+        trickNumber: asIntOrNull(winnerEvent.payload && winnerEvent.payload.trick_number),
+        table: table,
+      };
     }
 
-    function finishTrickAnimation(key) {
-      if (!app.trickAnimation || app.trickAnimation.key !== key) return;
-      clearTrickAnimationTimers();
-      removeTrickCollectionCards();
-      app.trickAnimation = null;
-      renderBoard();
-    }
-
-    function beginTrickCollection(key) {
-      const anim = app.trickAnimation;
-      if (!anim || anim.key !== key || anim.phase !== 'settle') return;
+    function beginTrickCollection(ctx) {
+      const anim = app.trickDisplay;
+      if (!anim || anim.phase !== 'settle') return;
 
       anim.phase = 'collecting';
       const center = byId('center');
@@ -1582,7 +1632,7 @@
       });
 
       // Phase 2: after glow hold, sweep all cards to winner stack with stagger
-      setTimeout(function () {
+      ctx.setTimeout(function () {
         cards.forEach(function (el, index) {
           el.classList.remove('trick-winner-glow');
           el.style.transition = '';
@@ -1603,14 +1653,14 @@
 
           const offset = offsets[index % offsets.length];
           const delay = index * TRICK_STAGGER_MS;
-          setTimeout(function () {
+          ctx.setTimeout(function () {
             void clone.offsetWidth;
             clone.style.transition = 'transform ' + TRICK_COLLECTION_MS + 'ms ease-in-out, opacity ' + TRICK_COLLECTION_MS + 'ms ease';
             clone.style.transform = 'translate(' + ((targetLeft - startLeft) + offset.x) + 'px,' + ((targetTop - startTop) + offset.y) + 'px) scale(0.6) rotate(' + (Math.random() * 20 - 10) + 'deg)';
             clone.style.opacity = '0';
 
             // Flip face-down mid-sweep by swapping inner content to card-back style
-            setTimeout(function () {
+            ctx.setTimeout(function () {
               clone.classList.add('fly-deal-card');
               clone.classList.remove('table-card', 'red');
               clone.style.background = '';
@@ -1623,46 +1673,53 @@
       renderCenter();
     }
 
-    function startTrickAnimation(trick) {
-      if (!trick || !trick.key) return;
-      clearTrickAnimationTimers();
-      removeTrickCollectionCards();
-      app.trickAnimation = {
-        key: trick.key,
-        winnerSeat: trick.winnerSeat,
-        winnerSide: trick.winnerSide,
-        trickNumber: trick.trickNumber,
-        table: trick.table,
-        phase: 'settle',
+    /**
+     * Presentation step for a trick-winner event: settle → winner glow →
+     * staggered sweep to the winner's zone. While it runs, app.trickDisplay
+     * overrides the derived trick table so later polls can't re-render over
+     * the animation.
+     */
+    function trickSweepStep(ev) {
+      const trick = buildTrickForWinnerEvent(ev);
+      return {
+        name: 'trick_sweep',
+        run: function (ctx) {
+          presentEvent(ev);
+          if (!trick.winnerSide) {
+            // Viewer not seated (or winner unknown) — nothing to animate.
+            renderBoard();
+            ctx.done();
+            return;
+          }
+
+          removeTrickCollectionCards();
+          app.trickDisplay = {
+            winnerSeat: trick.winnerSeat,
+            winnerSide: trick.winnerSide,
+            trickNumber: trick.trickNumber,
+            table: trick.table,
+            phase: 'settle',
+          };
+          ctx.addCleanup(function () {
+            removeTrickCollectionCards();
+            app.trickDisplay = null;
+          });
+          renderBoard();
+
+          ctx.setTimeout(function () {
+            beginTrickCollection(ctx);
+          }, TRICK_CARD_SETTLE_MS);
+
+          // Total sweep time = glow hold + stagger tail + collection duration + buffer
+          const sweepTotal = TRICK_WINNER_GLOW_MS + (4 * TRICK_STAGGER_MS) + TRICK_COLLECTION_MS + TRICK_COLLECTION_BUFFER_MS;
+          ctx.setTimeout(function () {
+            removeTrickCollectionCards();
+            app.trickDisplay = null;
+            renderBoard();
+            ctx.done();
+          }, TRICK_CARD_SETTLE_MS + sweepTotal);
+        },
       };
-      app.lastAnimatedTrickKey = trick.key;
-
-      app.trickAnimationTimers.push(window.setTimeout(function () {
-        beginTrickCollection(trick.key);
-      }, TRICK_CARD_SETTLE_MS));
-
-      // Total sweep time = glow hold + stagger tail + collection duration + buffer
-      const sweepTotal = TRICK_WINNER_GLOW_MS + (4 * TRICK_STAGGER_MS) + TRICK_COLLECTION_MS + TRICK_COLLECTION_BUFFER_MS;
-      app.trickAnimationTimers.push(window.setTimeout(function () {
-        finishTrickAnimation(trick.key);
-      }, TRICK_CARD_SETTLE_MS + sweepTotal));
-    }
-
-    function syncTrickAnimation(previousMaxSeq) {
-      const currentMaxSeq = latestEventSeq(app.events);
-      const latestTrick = deriveLatestCompletedTrick();
-
-      if (previousMaxSeq === 0) {
-        app.maxEventSeq = currentMaxSeq;
-        if (latestTrick.key) app.lastAnimatedTrickKey = latestTrick.key;
-        return;
-      }
-
-      if (latestTrick.key && latestTrick.winnerSeq > previousMaxSeq && latestTrick.key !== app.lastAnimatedTrickKey) {
-        startTrickAnimation(latestTrick);
-      }
-
-      app.maxEventSeq = currentMaxSeq;
     }
 
     // -------------------------------------------------------------------------
@@ -1676,12 +1733,6 @@
         : 'Team ' + teamNum;
     }
 
-    let handResultTimer = null;
-    // True from the instant a new hand_scored event is detected until the
-    // user dismisses the resulting modal (or auto-advance fires). Used to
-    // suppress the board-action overlay so the bidding modal for the *next*
-    // hand can't pop up before the player has read the previous result.
-    let handResultActive = false;
     const HAND_RESULT_AUTO_KEY = 'wkapp45.handResultAutoAdvance';
     const HAND_RESULT_AUTO_MS = 5000;
 
@@ -1715,20 +1766,25 @@
       return tricks;
     }
 
-    function hideHandResult() {
-      const overlay = document.getElementById('handResult');
-      if (overlay) overlay.style.display = 'none';
-      if (handResultTimer) {
-        clearTimeout(handResultTimer);
-        handResultTimer = null;
-      }
-      handResultActive = false;
-      // Re-render so the bidding/discard overlay for the new hand can take
-      // its turn now that the player has acknowledged the result.
-      renderBoardOverlay();
+    /**
+     * Presentation step for a hand_scored event. The modal is simply a step
+     * that doesn't complete until the player dismisses it (or auto-advance
+     * fires) — every later step (the next hand's deal, its bid overlay) is
+     * queued behind it, so "score modal before next hand" holds by
+     * construction rather than via a suppression flag.
+     */
+    function handResultStep(ev) {
+      return {
+        name: 'hand_result',
+        run: function (ctx) {
+          presentEvent(ev);
+          renderBoard();
+          showHandResult(ev, ctx);
+        },
+      };
     }
 
-    function showHandResult(ev) {
+    function showHandResult(ev, ctx) {
       const p = ev.payload || {};
       const bidTeam   = Number(p.bid_team ?? -1);
       const bidValue  = Number(p.bid_value ?? 0);
@@ -1749,7 +1805,7 @@
       const overlay   = document.getElementById('handResult');
       const continueBtn = document.getElementById('hrContinueBtn');
       const autoCheck   = document.getElementById('hrAutoAdvance');
-      if (!titleEl || !scoresEl || !overlay) return;
+      if (!titleEl || !scoresEl || !overlay) { ctx.done(); return; }
 
       titleEl.className = 'hr-title ' + (bidMade ? 'made' : 'lost');
       titleEl.textContent = bidMade
@@ -1775,45 +1831,37 @@
                               + ' · ' + teamLabel(1) + ' ' + tricks[1];
       }
 
+      let autoTimer = null;
+      const dismiss = function () {
+        overlay.style.display = 'none';
+        if (autoTimer !== null) { ctx.clearTimeout(autoTimer); autoTimer = null; }
+        // Re-render so the board reflects the presented horizon, then let
+        // the next queued step (usually the next hand's deal) start.
+        renderBoard();
+        ctx.done();
+      };
+
       if (autoCheck) {
         autoCheck.checked = getHandResultAutoAdvance();
         autoCheck.onchange = function() {
           setHandResultAutoAdvance(autoCheck.checked);
           // If user just turned auto-advance ON while modal is open, start the timer now.
-          if (autoCheck.checked && handResultTimer === null && overlay.style.display !== 'none') {
-            handResultTimer = setTimeout(hideHandResult, HAND_RESULT_AUTO_MS);
-          } else if (!autoCheck.checked && handResultTimer !== null) {
-            clearTimeout(handResultTimer);
-            handResultTimer = null;
+          if (autoCheck.checked && autoTimer === null && overlay.style.display !== 'none') {
+            autoTimer = ctx.setTimeout(dismiss, HAND_RESULT_AUTO_MS);
+          } else if (!autoCheck.checked && autoTimer !== null) {
+            ctx.clearTimeout(autoTimer);
+            autoTimer = null;
           }
         };
       }
       if (continueBtn) {
-        continueBtn.onclick = hideHandResult;
+        continueBtn.onclick = dismiss;
       }
 
       overlay.style.display = '';
-      if (handResultTimer) clearTimeout(handResultTimer);
-      handResultTimer = null;
+      ctx.addCleanup(function () { overlay.style.display = 'none'; });
       if (getHandResultAutoAdvance()) {
-        handResultTimer = setTimeout(hideHandResult, HAND_RESULT_AUTO_MS);
-      }
-    }
-
-    function syncHandResult(previousMaxSeq) {
-      if (previousMaxSeq === 0) return;
-      const animDelay = TRICK_CARD_SETTLE_MS + TRICK_WINNER_GLOW_MS + (4 * TRICK_STAGGER_MS) + TRICK_COLLECTION_MS + 400;
-      for (let i = app.events.length - 1; i >= 0; i--) {
-        const ev = app.events[i];
-        if (ev.event_type === 'hand_scored' && Number(ev.seq_no) > previousMaxSeq) {
-          // Flip the suppression flag immediately — the server has already
-          // dealt the next hand and the bidding overlay would otherwise
-          // race ahead of our delayed score-summary modal.
-          handResultActive = true;
-          renderBoardOverlay();
-          setTimeout(function() { showHandResult(ev); }, animDelay);
-          break;
-        }
+        autoTimer = ctx.setTimeout(dismiss, HAND_RESULT_AUTO_MS);
       }
     }
 
@@ -1896,49 +1944,85 @@
 
     const BID_LADDER = [15, 20, 25, 30, 60];
 
-    function currentHighBid() {
-      const status = deriveBidStatus();
-      var high = 0;
-      for (var s in status) {
-        var bs = status[s];
-        if (bs.cls === 'winning') { high = parseInt(bs.bid) || 0; }
-      }
-      return high;
-    }
+    // -------------------------------------------------------------------------
+    // Derived UI state — the single place that decides what is on screen
+    // -------------------------------------------------------------------------
 
-    function renderBoardOverlay() {
-      const overlay = byId('boardActionOverlay');
-      if (!overlay) return;
-
-      // While an action is in-flight, hide the overlay so buttons can't be
-      // clicked again and re-renders don't expose stale buttons.
-      if (app.actionInProgress) {
-        overlay.style.display = 'none';
-        return;
-      }
-
-      // Hand-result modal is pending or visible — keep the next hand's
-      // bidding/discard overlay suppressed until the player dismisses it,
-      // so the flow reads: last trick → score summary → bid prompt.
-      if (handResultActive) {
-        overlay.style.display = 'none';
-        return;
-      }
-
+    /**
+     * Compute, from (server state, viewer seat, presentation-queue status,
+     * in-flight action), everything phase-dependent the render functions
+     * need: which board overlay to show, whether the viewer's hand is
+     * interactive, and what the status panel should say. Render functions
+     * consume this object instead of re-deriving phase logic.
+     *
+     * Overlays and hand interactivity are suppressed while a POST is in
+     * flight (`app.actionInProgress`) and while presentation steps are
+     * pending (`sequencer.isBusy()`): the hand-result modal, trick sweep,
+     * and deal animation all finish before any bid/trump/discard prompt
+     * appears, by construction.
+     */
+    function deriveUiState() {
       const g = app.state || {};
       const phase = String(g.current_phase || '');
       const seated = Number.isInteger(app.viewerSeat);
-      const myTurn = seated && Number(g.current_turn_seat) === Number(app.viewerSeat);
+      const turnSeat = g.current_turn_seat != null ? Number(g.current_turn_seat) : null;
+      const myTurn = seated && turnSeat !== null && turnSeat === Number(app.viewerSeat);
+      const presenting = sequencer.isBusy();
+      const acting = !!app.actionInProgress;
+      const discarded = seated ? viewerHasDiscarded() : false;
+
+      // Hand interactivity: what a click on a south-hand card should do.
+      let handMode = 'inert';
+      if (!acting && !presenting && seated) {
+        if (phase === 'discard_phase' && !discarded) handMode = 'discard';
+        else if (phase === 'trick_play' && myTurn) handMode = 'play';
+      }
+
+      // Which board-action overlay to show, with its inputs.
+      let overlay = { kind: 'none' };
+      if (!acting && !presenting) {
+        if (phase === 'bidding' && myTurn) {
+          overlay = {
+            kind: 'bidding',
+            high: app.currentHighBid || 0,
+            highSeat: app.currentHighSeat != null ? app.currentHighSeat : null,
+            isDealer: Number(g.dealer_seat) === Number(app.viewerSeat),
+            inRejectLoop: !!app.inRejectLoop,
+          };
+        } else if (phase === 'declare_trump' && myTurn) {
+          overlay = { kind: 'trump' };
+        } else if (phase === 'discard_phase' && seated) {
+          overlay = { kind: 'discard', waiting: discarded };
+        }
+      }
+
+      return {
+        phase: phase,
+        seated: seated,
+        myTurn: myTurn,
+        turnSeat: turnSeat,
+        presenting: presenting,
+        acting: acting,
+        discarded: discarded,
+        handMode: handMode,
+        overlay: overlay,
+      };
+    }
+
+    function renderBoardOverlay(ui) {
+      const overlay = byId('boardActionOverlay');
+      if (!overlay) return;
+      ui = ui || deriveUiState();
 
       overlay.innerHTML = '';
       let show = false;
 
-      if (phase === 'bidding' && myTurn) {
+      if (ui.overlay.kind === 'bidding') {
         show = true;
-        const high     = app.currentHighBid || 0;
-        const isDealer = Number(g.dealer_seat) === Number(app.viewerSeat);
-        const inLoop   = app.inRejectLoop;
-        const highName = app.currentHighSeat != null ? seatDisplayName(app.currentHighSeat) : null;
+        const high     = ui.overlay.high;
+        const isDealer = ui.overlay.isDealer;
+        const inLoop   = ui.overlay.inRejectLoop;
+        const highName = ui.overlay.highSeat != null ? seatDisplayName(ui.overlay.highSeat) : null;
         const card     = mk('div', 'boa-card');
         const btns     = mk('div', 'boa-btns');
 
@@ -2017,7 +2101,7 @@
         appendViewerHandPreview(card, null);
         overlay.appendChild(card);
 
-      } else if (phase === 'declare_trump' && myTurn) {
+      } else if (ui.overlay.kind === 'trump') {
         show = true;
         const h = app.hand || {};
         const bidLabel = h.bid_value ? (h.bid_value === 60 ? '30-for-60' : h.bid_value) : '';
@@ -2037,10 +2121,10 @@
         appendViewerHandPreview(card, null);
         overlay.appendChild(card);
 
-      } else if (phase === 'discard_phase' && seated) {
+      } else if (ui.overlay.kind === 'discard') {
         show = true;
         const card = mk('div', 'boa-card');
-        if (viewerHasDiscarded()) {
+        if (ui.overlay.waiting) {
           card.appendChild(mk('div', 'boa-title', 'Waiting…'));
           card.appendChild(mk('div', 'boa-hint', 'Waiting for other players to discard…'));
         } else {
@@ -2089,39 +2173,35 @@
     // Status panel (below board, left column)
     // -------------------------------------------------------------------------
 
-    function renderStatusPanel() {
+    function renderStatusPanel(ui) {
       const el = byId('statusPanel');
       if (!el) return;
-      const g = app.state || {};
-      const phase = String(g.current_phase || '');
+      ui = ui || deriveUiState();
       const phaseNames = {
         bidding: 'Bidding',
         declare_trump: 'Trump Declaration',
         discard_phase: 'Discard',
         trick_play: 'Trick Play',
       };
-      const seated = Number.isInteger(app.viewerSeat);
-      const myTurn = seated && Number(g.current_turn_seat) === Number(app.viewerSeat);
-      const turnSeat = g.current_turn_seat != null ? Number(g.current_turn_seat) : null;
-      const phaseName = phaseNames[phase] || (phase ? phase.replace(/_/g, ' ') : null);
+      const phaseName = phaseNames[ui.phase] || (ui.phase ? ui.phase.replace(/_/g, ' ') : null);
 
       el.innerHTML = '';
       if (phaseName) el.appendChild(mk('div', 'sp-phase', phaseName));
 
-      if (phase === 'discard_phase' && seated) {
+      if (ui.phase === 'discard_phase' && ui.seated) {
         // current_turn_seat is the bid winner as a reference, not a turn indicator.
         // Use the viewer's own discard event to determine their status.
-        if (viewerHasDiscarded()) {
+        if (ui.discarded) {
           el.appendChild(mk('div', 'sp-turn', 'Discard submitted — waiting for others…'));
         } else {
           el.appendChild(mk('div', 'sp-turn your-turn', 'Select cards to discard, then confirm'));
         }
-      } else if (myTurn && phase === 'trick_play') {
+      } else if (ui.myTurn && ui.phase === 'trick_play') {
         el.appendChild(mk('div', 'sp-turn your-turn', 'Play a card from your hand'));
-      } else if (myTurn) {
+      } else if (ui.myTurn) {
         el.appendChild(mk('div', 'sp-turn your-turn', 'Your turn'));
-      } else if (turnSeat !== null && phase) {
-        el.appendChild(mk('div', 'sp-turn', 'Waiting for ' + seatDisplayName(turnSeat) + '…'));
+      } else if (ui.turnSeat !== null && ui.phase) {
+        el.appendChild(mk('div', 'sp-turn', 'Waiting for ' + seatDisplayName(ui.turnSeat) + '…'));
       }
     }
 
@@ -2198,11 +2278,12 @@
 
       // Hand / trick progress
       const hand = Number(g.hand_number || 1);
+      const presented = presentedEvents();
       var _handDealtSeq = 0;
-      for (var _i = app.events.length - 1; _i >= 0; _i--) {
-        if (app.events[_i].event_type === 'hand_dealt') { _handDealtSeq = app.events[_i].seq_no; break; }
+      for (var _i = presented.length - 1; _i >= 0; _i--) {
+        if (presented[_i].event_type === 'hand_dealt') { _handDealtSeq = presented[_i].seq_no; break; }
       }
-      const cardPlays = app.events.filter(function (e) { return e.event_type === 'card_played' && e.seq_no > _handDealtSeq; }).length;
+      const cardPlays = presented.filter(function (e) { return e.event_type === 'card_played' && e.seq_no > _handDealtSeq; }).length;
       const completedTricks = Math.floor(cardPlays / 4);
       const handPill = mk('div', 'info-pill');
       handPill.appendChild(mk('span', 'label', 'Hand'));
@@ -2299,20 +2380,22 @@
       return span;
     }
 
-    function renderPlayerZone(side) {
+    function renderPlayerZone(side, ui) {
+      ui = ui || deriveUiState();
       const seat = seatForSide(side);
       const p = playerBySeat(seat);
       const zone = byId('zone-' + side);
       const g = app.state || {};
-      const phase = String(g.current_phase || '');
+      const phase = ui.phase;
       const trump = app.hand ? app.hand.trump_suit : null;
       const isDealer = seat !== null && Number(g.dealer_seat) === Number(seat);
       const isTurn   = seat !== null && Number(g.current_turn_seat) === Number(seat);
       const isViewer = seat !== null && Number(seat) === Number(app.viewerSeat);
 
-      // Discard phase: viewer can always submit (turn order bypassed server-side)
-      const canDiscard  = isViewer && phase === 'discard_phase' && !viewerHasDiscarded();
-      const canPlay     = isViewer && phase === 'trick_play' && isTurn;
+      // Hand interactivity comes from the derived UI state: inert while a
+      // POST is in flight or presentation steps are still running.
+      const canDiscard  = isViewer && ui.handMode === 'discard';
+      const canPlay     = isViewer && ui.handMode === 'play';
 
       zone.className = 'player-zone zone-' + side + (isDealer ? ' dealer' : '') + (isTurn ? ' turn' : '');
 
@@ -2464,10 +2547,11 @@
     // the in-progress trick — completed tricks have already been swept.
     function deriveTrickTable() {
       const table = { north: null, south: null, east: null, west: null };
+      const events = presentedEvents();
       let current = [];
 
-      for (let i = 0; i < app.events.length; i++) {
-        const ev = app.events[i];
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i];
         if (ev.event_type !== 'card_played') continue;
 
         current.push({
@@ -2495,16 +2579,17 @@
      * latest hand_dealt — counts trick_won/trick_resolved/trick_completed.
      */
     function deriveTricksThisHand() {
+      var events = presentedEvents();
       var handDealtSeq = 0;
-      for (var i = app.events.length - 1; i >= 0; i--) {
-        if (app.events[i].event_type === 'hand_dealt') {
-          handDealtSeq = Number(app.events[i].seq_no);
+      for (var i = events.length - 1; i >= 0; i--) {
+        if (events[i].event_type === 'hand_dealt') {
+          handDealtSeq = Number(events[i].seq_no);
           break;
         }
       }
       var counts = {};
-      for (var j = 0; j < app.events.length; j++) {
-        var e = app.events[j];
+      for (var j = 0; j < events.length; j++) {
+        var e = events[j];
         if (Number(e.seq_no) <= handDealtSeq) continue;
         if (TRICK_WINNER_EVENT_TYPES.indexOf(e.event_type) === -1) continue;
         var ws = e.payload && (e.payload.winner_seat ?? e.payload.winning_seat);
@@ -2521,10 +2606,11 @@
      * Falls back to 5 for seats with no data.
      */
     function deriveHandCounts() {
+      var events = presentedEvents();
       var handDealtSeq = 0;
-      for (var i = app.events.length - 1; i >= 0; i--) {
-        if (app.events[i].event_type === 'hand_dealt') {
-          handDealtSeq = app.events[i].seq_no;
+      for (var i = events.length - 1; i >= 0; i--) {
+        if (events[i].event_type === 'hand_dealt') {
+          handDealtSeq = events[i].seq_no;
           break;
         }
       }
@@ -2533,8 +2619,8 @@
       // actually played out of the hand. By the time trick play starts,
       // every seat is back at 5.
       var played = {};
-      for (var i = 0; i < app.events.length; i++) {
-        var e = app.events[i];
+      for (var i = 0; i < events.length; i++) {
+        var e = events[i];
         if (e.seq_no <= handDealtSeq) continue;
         if (e.event_type !== 'card_played') continue;
         var s = Number(e.actor_seat);
@@ -2555,18 +2641,24 @@
      * cls is 'winning' | 'outbid' | 'pass'.
      */
     function deriveBidStatus() {
+      // While the next hand's deal is still queued behind other presentation
+      // steps, the bids in the log belong to a hand that hasn't been shown
+      // yet — show no badges rather than a stale hand's bids.
+      if (handDealtPending()) return {};
+
+      var events = presentedEvents();
       // Find seq_no of the most recent hand_dealt event to scope bids to this hand.
       var handDealtSeq = 0;
-      for (var i = app.events.length - 1; i >= 0; i--) {
-        if (app.events[i].event_type === 'hand_dealt') {
-          handDealtSeq = app.events[i].seq_no;
+      for (var i = events.length - 1; i >= 0; i--) {
+        if (events[i].event_type === 'hand_dealt') {
+          handDealtSeq = events[i].seq_no;
           break;
         }
       }
 
       var bids = {}; // seat → bid value (int) or 'pass'
-      for (var i = 0; i < app.events.length; i++) {
-        var e = app.events[i];
+      for (var i = 0; i < events.length; i++) {
+        var e = events[i];
         if (e.seq_no <= handDealtSeq) continue;
         if (e.event_type !== 'bid_action') continue;
         bids[Number(e.actor_seat)] = (e.payload && e.payload.bid !== undefined) ? e.payload.bid : 'pass';
@@ -2602,14 +2694,15 @@
      *   null                — before a hand has been dealt
      */
     function deriveKittyCards() {
+      var events = presentedEvents();
       var handDealtSeq = 0;
-      for (var i = app.events.length - 1; i >= 0; i--) {
-        if (app.events[i].event_type === 'hand_dealt') { handDealtSeq = app.events[i].seq_no; break; }
+      for (var i = events.length - 1; i >= 0; i--) {
+        if (events[i].event_type === 'hand_dealt') { handDealtSeq = events[i].seq_no; break; }
       }
       if (handDealtSeq === 0) return null;
       var trumpDeclared = false;
-      for (var i = 0; i < app.events.length; i++) {
-        var e = app.events[i];
+      for (var i = 0; i < events.length; i++) {
+        var e = events[i];
         if (e.seq_no <= handDealtSeq) continue;
         if (e.event_type === 'trump_declared') { trumpDeclared = true; break; }
       }
@@ -2618,15 +2711,16 @@
 
     function viewerHasDiscarded() {
       if (app.viewerSeat === null) return false;
+      const events = presentedEvents();
       // Find the latest hand_dealt seq_no so we only check the current hand.
       let handDealtSeq = 0;
-      for (let i = 0; i < app.events.length; i++) {
-        if (app.events[i].event_type === 'hand_dealt') {
-          handDealtSeq = app.events[i].seq_no;
+      for (let i = 0; i < events.length; i++) {
+        if (events[i].event_type === 'hand_dealt') {
+          handDealtSeq = events[i].seq_no;
         }
       }
-      for (let i = 0; i < app.events.length; i++) {
-        const e = app.events[i];
+      for (let i = 0; i < events.length; i++) {
+        const e = events[i];
         if (Number(e.seq_no) <= handDealtSeq) continue;
         if ((e.event_type === 'discard_action' || e.event_type === 'dealer_draw_discard')
             && Number(e.actor_seat) === Number(app.viewerSeat)) {
@@ -2636,125 +2730,91 @@
       return false;
     }
 
-    function hasEventType(name) {
-      for (let i = 0; i < app.events.length; i++) {
-        if (String(app.events[i].event_type) === name) return true;
-      }
-      return false;
-    }
+    // -------------------------------------------------------------------------
+    // Presentation queue: diff new events into sequential steps
+    // -------------------------------------------------------------------------
 
-    function firstEventType(name) {
-      for (let i = 0; i < app.events.length; i++) {
-        if (String(app.events[i].event_type) === name) return app.events[i];
-      }
-      return null;
-    }
-
-    function flowRow(label, state, detail) {
+    /**
+     * Step for an event with no animation of its own (bids, trump, discards,
+     * card plays, …): advance the horizon and re-render. For the viewer's own
+     * card_played echo, also retire the matching local flight card — the play
+     * was already animated by playCard(), so nothing flies twice.
+     */
+    function instantStep(ev) {
       return {
-        label: label,
-        state: state,
-        detail: detail,
+        name: String(ev.event_type),
+        run: function (ctx) {
+          presentEvent(ev);
+          renderBoard();
+          if (ev.event_type === 'card_played' && Number(ev.actor_seat) === Number(app.viewerSeat)) {
+            const code = String((ev.payload && ev.payload.card) || '');
+            for (let i = 0; i < app.pendingFlyCards.length; i++) {
+              if (app.pendingFlyCards[i].card === code) {
+                retireFlyCard(app.pendingFlyCards[i], false);
+                break;
+              }
+            }
+          }
+          ctx.done();
+        },
       };
     }
 
-    function deriveHandFlow() {
-      const g = app.state || {};
-      const phase = String(g.current_phase || '');
-      const bidActions = app.events.filter(function (e) { return e.event_type === 'bid_action'; }).length;
-      const cardPlays = app.events.filter(function (e) { return e.event_type === 'card_played'; }).length;
-      const biddingClosed = firstEventType('bidding_closed');
-      const forcedDealerBid = firstEventType('forced_dealer_bid');
-      const kittyPickedUp = hasEventType('kitty_picked_up');
-      const trickWinnerEvents = app.events.filter(function (e) {
-        return e.event_type === 'trick_won' || e.event_type === 'trick_resolved' || e.event_type === 'trick_completed';
-      }).length;
-
-      const completedTricks = Math.floor(cardPlays / 4);
-      const cardsIntoCurrentTrick = cardPlays % 4;
-      const activeTrickRound = completedTricks < 5 ? (completedTricks + 1) : null;
-
-      let winnerSeat = null;
-      let winningBid = null;
-      if (biddingClosed && biddingClosed.payload) {
-        winnerSeat = Number.isInteger(biddingClosed.payload.winning_seat) ? biddingClosed.payload.winning_seat : null;
-        winningBid = Number.isInteger(biddingClosed.payload.winning_bid) ? biddingClosed.payload.winning_bid : null;
-      }
-
-      const rows = [];
-
-      rows.push(flowRow(
-        'Deal',
-        hasEventType('game_created') ? 'done' : 'active',
-        hasEventType('game_created') ? 'Initial deal complete.' : 'Waiting for game_created event.'
-      ));
-
-      rows.push(flowRow(
-        'Bid Phase',
-        phase === 'bidding' ? 'active' : (bidActions > 0 || biddingClosed ? 'done' : 'pending'),
-        phase === 'bidding' ? ('In progress: ' + bidActions + '/4 bids') : (bidActions > 0 || biddingClosed ? (bidActions + ' bids recorded') : 'Pending')
-      ));
-
-      if (kittyPickedUp) {
-        const who = firstEventType('kitty_picked_up');
-        const seat = who && who.payload && Number.isInteger(who.payload.winner_seat) ? who.payload.winner_seat : winnerSeat;
-        rows.push(flowRow('Bid Winner + Kitty', 'done', 'Seat ' + (seat !== null ? (seat + 1) : '?') + ' received kitty.'));
-      } else if (biddingClosed || forcedDealerBid) {
-        const winnerText = winnerSeat !== null ? ('Seat ' + (winnerSeat + 1)) : 'Dealer';
-        const bidText = winningBid !== null ? (' with bid ' + winningBid) : '';
-        rows.push(flowRow('Bid Winner + Kitty', 'active', winnerText + bidText + ' waiting for kitty_picked_up event.'));
-      } else if (phase === 'trick_play') {
-        rows.push(flowRow('Bid Winner + Kitty', 'active', 'Expected now; waiting for bidding_closed event.'));
-      } else {
-        rows.push(flowRow('Bid Winner + Kitty', 'pending', 'Pending end of bidding.'));
-      }
-
-      const discardDone = hasEventType('discard_completed') || hasEventType('discard_done');
-      rows.push(flowRow(
-        'Discard',
-        discardDone ? 'done' : (phase === 'trick_play' ? 'active' : 'pending'),
-        discardDone ? 'Winner discard complete.' : (phase === 'trick_play' ? 'Not yet tracked by server events.' : 'Pending')
-      ));
-
-      const restockDone = hasEventType('restock_completed') || hasEventType('restocked_to_five');
-      rows.push(flowRow(
-        'Restock To 5',
-        restockDone ? 'done' : (phase === 'trick_play' ? 'active' : 'pending'),
-        restockDone ? 'Hands restocked to five cards.' : (phase === 'trick_play' ? 'Not yet tracked by server events.' : 'Pending')
-      ));
-
-      for (let round = 1; round <= 5; round++) {
-        if (completedTricks >= round) {
-          rows.push(flowRow('Trick Round ' + round, 'done', '4/4 cards complete.'));
-          continue;
-        }
-        if (activeTrickRound === round && phase === 'trick_play') {
-          rows.push(flowRow('Trick Round ' + round, 'active', cardsIntoCurrentTrick + '/4 cards played.'));
-          continue;
-        }
-        rows.push(flowRow('Trick Round ' + round, 'pending', 'Not started.'));
-      }
-
-      if (trickWinnerEvents < completedTricks) {
-        rows.push(flowRow('Trick Winners', 'active', 'Only ' + trickWinnerEvents + ' winner event(s) for ' + completedTricks + ' completed trick(s).'));
-      } else if (completedTricks > 0) {
-        rows.push(flowRow('Trick Winners', 'done', trickWinnerEvents + ' winner event(s) logged.'));
-      }
-
-      return rows;
+    function buildStepForEvent(ev) {
+      const type = String(ev.event_type);
+      if (type === 'hand_dealt') return dealStep(ev);
+      if (type === 'kitty_picked_up') return kittyStep(ev);
+      if (type === 'hand_scored') return handResultStep(ev);
+      if (isTrickWinnerEventType(type)) return trickSweepStep(ev);
+      return instantStep(ev);
     }
 
-    function renderHandFlow() {
-      const container = byId('handFlow');
-      const rows = deriveHandFlow();
-      container.innerHTML = '';
+    // Backlogs larger than this (hidden tab, long disconnect) are snapped to
+    // the present instead of replaying minutes of animation. Normal polling
+    // delivers far fewer events than this per cycle.
+    const MAX_REPLAY_EVENTS = 25;
 
-      rows.forEach(function (r) {
-        const row = mk('div', 'flow-row');
-        row.appendChild(mk('div', 'flow-step', r.label));
-        row.appendChild(mk('div', 'flow-state ' + r.state, r.detail));
-        container.appendChild(row);
+    /**
+     * Called once per poll after the app state has been updated: diff the
+     * event log against what has already been enqueued (by seq) and append a
+     * presentation step per new event, in order. A poll arriving mid-step
+     * only ever appends — it never re-renders over a running animation.
+     */
+    function processNewEvents() {
+      const maxSeq = latestEventSeq(app.events);
+
+      // First load (possibly mid-game): don't replay the whole event log —
+      // start the cursors at the current max and render the board statically.
+      if (!app.presentationInit) {
+        app.presentationInit = true;
+        app.enqueuedSeq = maxSeq;
+        app.presentedSeq = maxSeq;
+        return;
+      }
+
+      const fresh = app.events.filter(function (e) { return Number(e.seq_no) > app.enqueuedSeq; });
+      fresh.sort(function (a, b) { return Number(a.seq_no) - Number(b.seq_no); });
+      if (fresh.length === 0) return;
+
+      if (fresh.length > MAX_REPLAY_EVENTS) {
+        hardResetPresentation();
+        return;
+      }
+
+      fresh.forEach(function (ev) {
+        if (ev.event_type === 'hand_dealt' && Number.isInteger(app.viewerSeat)) {
+          // Mask all hands the moment the deal is queued so the new cards
+          // can't flash on screen before the deal animation gets its turn.
+          app.dealMaskedSides = new Set(['south', 'west', 'north', 'east']);
+        }
+        sequencer.enqueue(buildStepForEvent(ev));
       });
+      app.enqueuedSeq = Number(fresh[fresh.length - 1].seq_no);
+
+      // Once this batch has fully drained, render again with the queue idle
+      // so the derived UI state can show overlays / re-enable the hand
+      // immediately instead of waiting for the next poll.
+      sequencer.onIdle(renderBoard);
     }
 
     function renderCenter() {
@@ -2762,7 +2822,7 @@
       const label = byId('centerLabel');
       const derived = deriveTrickTable();
       const trump = app.hand ? app.hand.trump_suit : null;
-      const activeAnimation = app.trickAnimation;
+      const activeAnimation = app.trickDisplay;
       const displayTable = activeAnimation ? activeAnimation.table : derived.table;
 
       // ── Trick cards — only add/remove when card actually changes ──
@@ -2862,16 +2922,20 @@
       byId('phaseMeta').textContent = phaseFriendly;
     }
 
-    function renderControls() {
-      renderBoardOverlay();
-      renderStatusPanel();
+    function renderControls(ui) {
+      ui = ui || deriveUiState();
+      renderBoardOverlay(ui);
+      renderStatusPanel(ui);
     }
 
     function renderBoard() {
-      ['north', 'south', 'west', 'east'].forEach(renderPlayerZone);
+      const ui = deriveUiState();
+      ['north', 'south', 'west', 'east'].forEach(function (side) {
+        renderPlayerZone(side, ui);
+      });
       renderCenter();
       renderMeta();
-      renderControls();
+      renderControls(ui);
       renderInfoBar();
       renderLog();
     }
@@ -2888,7 +2952,6 @@
 
     // refreshAll is wrapped with FF.createRefreshGuard (defined after the body below)
     async function _refreshAllBody() {
-        const previousMaxSeq = app.maxEventSeq || 0;
         const me = await api('/api/auth/me');
         app.me = me;
         app.csrf = me.csrf_token || '';
@@ -2915,6 +2978,12 @@
           app.events = [];
           app.viewerHand = [];
           app.viewerSeat = null;
+          // Tear down any running presentation and re-initialise the
+          // presented-seq cursor on the next authenticated poll.
+          sequencer.cancelAll();
+          app.trickDisplay = null;
+          app.dealMaskedSides = null;
+          app.presentationInit = false;
           renderBoard();
           app.pollFailCount = 0;
           return;
@@ -2932,10 +3001,9 @@
         app.inRejectLoop  = !!state.in_reject_loop;
         app.currentHighBid  = state.current_high_bid || null;
         app.currentHighSeat = state.current_high_seat ?? null;
-        syncTrickAnimation(previousMaxSeq);
-        syncDealAnimation(previousMaxSeq);
-        syncKittyAnimation(previousMaxSeq);
-        syncHandResult(previousMaxSeq);
+        // Turn new events into queued presentation steps (deal, kitty,
+        // card plays, trick sweep, hand-result modal) that run in order.
+        processNewEvents();
         // Clear discard selection if phase changed away from discard_phase
         if (String(app.state.current_phase) !== 'discard_phase') {
           app.selectedDiscards = [];
@@ -3026,13 +3094,39 @@
     // Deal animation
     // -------------------------------------------------------------------------
 
-    function runDealAnimation(dealerSeat, playerCount) {
-      if (!Number.isInteger(app.viewerSeat)) return;
+    /**
+     * Presentation step for a hand_dealt event. The all-hands mask was set
+     * when the step was enqueued (processNewEvents) so the new cards never
+     * flash before this step runs; here the cards fly from the dealer and
+     * each hand is revealed as its last card lands.
+     */
+    function dealStep(ev) {
+      return {
+        name: 'deal',
+        run: function (ctx) {
+          presentEvent(ev);
+          renderBoard();
+          const p = ev.payload || {};
+          const dealerSeat = Number(p.dealer_seat ?? (app.state || {}).dealer_seat ?? 0);
+          if (!runDealAnimation(dealerSeat, ctx)) {
+            // Viewer not seated — nothing to animate; unmask and move on.
+            app.dealMaskedSides = null;
+            renderBoard();
+            ctx.done();
+          }
+        },
+      };
+    }
+
+    // Returns true when the animation was started; false when it can't run
+    // (viewer not seated / dealer zone missing) so the step can finish now.
+    function runDealAnimation(dealerSeat, ctx) {
+      if (!Number.isInteger(app.viewerSeat)) return false;
 
       const dealerSide = sideForSeat(dealerSeat);
-      if (!dealerSide) return;
+      if (!dealerSide) return false;
       const dealerZone = document.getElementById('zone-' + dealerSide);
-      if (!dealerZone) return;
+      if (!dealerZone) return false;
 
       // Seat order starting left-of-dealer, going clockwise
       const allSides = ['south', 'west', 'north', 'east'];
@@ -3054,8 +3148,17 @@
         sequence.push({ dest: 'kitty' });
       }
 
-      // Mask all player hands NOW (synchronously) so renderBoard() hides them
+      // Hands were masked at enqueue time; make sure the mask matches the
+      // sides this animation will reveal.
       app.dealMaskedSides = new Set(orderedSides);
+
+      const flies = [];
+      ctx.addCleanup(function () {
+        flies.forEach(function (el) {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        });
+        app.dealMaskedSides = null;
+      });
 
       // Find the last delivery step index for each player side
       const lastStepBySide = {};
@@ -3067,7 +3170,7 @@
       const dealFlyMetrics = getFlyCardMetrics();
 
       sequence.forEach(function (step, i) {
-        setTimeout(function () {
+        ctx.setTimeout(function () {
           const targetEl = step.dest === 'kitty'
             ? document.getElementById('center')
             : document.getElementById('zone-' + step.dest);
@@ -3093,15 +3196,16 @@
           fly.style.transform = 'rotate(' + rotStart + 'deg) scale(0.88)';
           fly.style.opacity = '0';
           document.body.appendChild(fly);
+          flies.push(fly);
 
           void fly.offsetWidth;
           fly.style.transition = 'transform 0.30s cubic-bezier(0.25,0.46,0.45,0.94), opacity 0.15s ease';
           fly.style.transform = 'translate(' + dx + 'px,' + dy + 'px) rotate(' + rotEnd + 'deg) scale(1)';
           fly.style.opacity = '1';
 
-          setTimeout(function () {
+          ctx.setTimeout(function () {
             fly.style.opacity = '0';
-            setTimeout(function () {
+            ctx.setTimeout(function () {
               if (fly.parentNode) fly.parentNode.removeChild(fly);
             }, 160);
           }, 260);
@@ -3111,7 +3215,7 @@
       // Reveal each player's hand after their last card lands
       Object.keys(lastStepBySide).forEach(function(side) {
         const revealAt = lastStepBySide[side] * DEAL_STEP_MS + 500;
-        setTimeout(function() {
+        ctx.setTimeout(function() {
           if (app.dealMaskedSides) app.dealMaskedSides.delete(side);
           const handEl = document.getElementById('hand-' + side);
           if (handEl) {
@@ -3125,41 +3229,44 @@
         }, revealAt);
       });
 
-      // Safety: clear mask after full animation + buffer
+      // Complete the step after the full animation + buffer
       const totalMs = (sequence.length - 1) * DEAL_STEP_MS + 1200;
-      setTimeout(function() { app.dealMaskedSides = null; }, totalMs);
-    }
-
-    function syncDealAnimation(previousMaxSeq) {
-      if (previousMaxSeq === 0) return; // skip on first load
-      let latestDeal = null;
-      for (let i = app.events.length - 1; i >= 0; i--) {
-        if (app.events[i].event_type === 'hand_dealt') {
-          latestDeal = app.events[i];
-          break;
-        }
-      }
-      if (!latestDeal) return;
-      const dealSeq = Number(latestDeal.seq_no);
-      if (dealSeq > previousMaxSeq && dealSeq !== app.lastDealSeq) {
-        app.lastDealSeq = dealSeq;
-        const p = latestDeal.payload || {};
-        const dealerSeat = Number(p.dealer_seat ?? app.state.dealer_seat ?? 0);
-        const playerCount = Number(p.player_count || 4);
-        runDealAnimation(dealerSeat, playerCount);
-      }
+      ctx.setTimeout(function() {
+        app.dealMaskedSides = null;
+        renderBoard();
+        ctx.done();
+      }, totalMs);
+      return true;
     }
 
     // -------------------------------------------------------------------------
     // Kitty pick-up animation
     // -------------------------------------------------------------------------
 
-    function runKittyAnimation(winnerSeat) {
+    /** Presentation step for a kitty_picked_up event: fly 3 backs to winner. */
+    function kittyStep(ev) {
+      return {
+        name: 'kitty_pickup',
+        run: function (ctx) {
+          presentEvent(ev);
+          renderBoard();
+          const p = ev.payload || {};
+          const winnerSeat = Number(p.winner_seat ?? -1);
+          if (winnerSeat < 0 || !runKittyAnimation(winnerSeat, ctx)) {
+            ctx.done();
+          }
+        },
+      };
+    }
+
+    // Returns true when the animation was started; false when it can't run
+    // (viewer not seated / zones missing) so the step can finish now.
+    function runKittyAnimation(winnerSeat, ctx) {
       const winnerSide = sideForSeat(winnerSeat);
-      if (!winnerSide) return;
+      if (!winnerSide) return false;
       const center = document.getElementById('center');
       const targetZone = document.getElementById('zone-' + winnerSide);
-      if (!center || !targetZone) return;
+      if (!center || !targetZone) return false;
 
       // Read rects synchronously before renderBoard removes the kitty-display
       const centerRect  = center.getBoundingClientRect();
@@ -3169,8 +3276,15 @@
       const kittyFlyMetrics = getFlyCardMetrics();
       const fw = kittyFlyMetrics.width, fh = kittyFlyMetrics.height;
 
+      const flies = [];
+      ctx.addCleanup(function () {
+        flies.forEach(function (el) {
+          if (el.parentNode) el.parentNode.removeChild(el);
+        });
+      });
+
       for (let k = 0; k < 3; k++) {
-        setTimeout(function () {
+        ctx.setTimeout(function () {
           // Spread start positions slightly around center; offsets are proportional to card size
           const startX = centerRect.left + centerRect.width  / 2 - fw / 2 + (k - 1) * Math.round(fw * 0.38);
           const startY = centerRect.top  + centerRect.height / 2 - fh / 2 + (k - 1) * Math.round(fh * 0.13);
@@ -3188,31 +3302,25 @@
           fly.style.transform = 'rotate(' + rotStart + 'deg) scale(0.88)';
           fly.style.opacity   = '0';
           document.body.appendChild(fly);
+          flies.push(fly);
 
           void fly.offsetWidth;
           fly.style.transition = 'transform 0.38s cubic-bezier(0.25,0.46,0.45,0.94), opacity 0.16s ease';
           fly.style.transform  = 'translate(' + dx + 'px,' + dy + 'px) rotate(' + rotEnd + 'deg) scale(1)';
           fly.style.opacity    = '1';
 
-          setTimeout(function () {
+          ctx.setTimeout(function () {
             fly.style.opacity = '0';
-            setTimeout(function () { if (fly.parentNode) fly.parentNode.removeChild(fly); }, 180);
+            ctx.setTimeout(function () { if (fly.parentNode) fly.parentNode.removeChild(fly); }, 180);
           }, 310);
         }, k * STAGGER_MS);
       }
-    }
 
-    function syncKittyAnimation(previousMaxSeq) {
-      if (previousMaxSeq === 0) return;
-      for (let i = app.events.length - 1; i >= 0; i--) {
-        const ev = app.events[i];
-        if (ev.event_type === 'kitty_picked_up' && Number(ev.seq_no) > previousMaxSeq) {
-          const p = ev.payload || {};
-          const winnerSeat = Number(p.winner_seat ?? -1);
-          if (winnerSeat >= 0) runKittyAnimation(winnerSeat);
-          break;
-        }
-      }
+      // Complete the step once the last card's fade-out has finished
+      ctx.setTimeout(function () {
+        ctx.done();
+      }, (2 * STAGGER_MS) + 310 + 180 + 60);
+      return true;
     }
 
     // Animates a card from the player's hand onto the table.
@@ -3277,12 +3385,12 @@
       fly.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(1) rotate(2deg)';
       if (isTrump) {
         // Fade gold rim as card settles
-        setTimeout(function() { fly.style.boxShadow = ''; }, 200);
+        sequencer.setTimeout(function() { fly.style.boxShadow = ''; }, 200);
       }
 
       // Resolve with the fly element; caller removes it after renderBoard runs
       const settled = new Promise(function (resolve) {
-        setTimeout(function () { resolve(fly); }, 450);
+        sequencer.setTimeout(function () { resolve(fly); }, 450);
       });
       return { el: fly, settled: settled };
     }
@@ -3311,7 +3419,8 @@
       // we can always remove it on failure — even if the API rejects before
       // the 450ms arc lands.
       const fly = flyCardToCenter(code, trump, fromRect, 'south');
-      const flyEl = fly.el;
+      const pendingFly = { card: code, el: fly.el };
+      app.pendingFlyCards.push(pendingFly);
 
       try {
         await Promise.all([
@@ -3323,21 +3432,18 @@
           }, true),
         ]);
 
-        // Refresh renders the real table card underneath the still-visible fly card
+        // The refresh delivers the card_played echo; its presentation step
+        // renders the real table card underneath the fly card and retires it
+        // (see instantStep). onIdle is only a safety net in case the echo
+        // hasn't shown up yet.
         await refreshAll();
-
-        // Fade out fly card now that the real card is in the DOM
-        if (flyEl && flyEl.parentNode) {
-          flyEl.style.transition = 'opacity 0.12s ease';
-          flyEl.style.opacity = '0';
-          setTimeout(function () { if (flyEl && flyEl.parentNode) flyEl.parentNode.removeChild(flyEl); }, 130);
-        }
+        sequencer.onIdle(function () { retireFlyCard(pendingFly, false); });
 
         status('Played ' + cardLabel(code), 'success');
       } catch (err) {
         // Failure path: the rejected card must NOT linger on the felt.
         // Remove the fly element regardless of whether its arc finished.
-        if (flyEl && flyEl.parentNode) flyEl.parentNode.removeChild(flyEl);
+        retireFlyCard(pendingFly, true);
         // Restore card to the hand, then shake it so the player knows which
         // card was rejected.
         if (!app.viewerHand.includes(code)) {
@@ -3366,9 +3472,6 @@
         app.selectedDiscards.splice(idx, 1);
       }
       // Re-render just the viewer zone and controls (fast, no server round-trip)
-      const viewerSide = app.viewerSeat !== null
-        ? ['south', 'west', 'north', 'east'][(0 + 4) % 4]  // viewer is always south
-        : null;
       renderPlayerZone('south');
       renderControls();
     }
@@ -3421,7 +3524,13 @@
     }
 
     function bindEvents() {
-      byId('refreshBtn').addEventListener('click', refreshAll);
+      byId('refreshBtn').addEventListener('click', function () {
+        // Hard refresh: tear down any running/queued presentation (escape
+        // hatch for a stuck animation or modal), snap to the newest events,
+        // then re-fetch.
+        hardResetPresentation();
+        refreshAll();
+      });
     }
 
     function parseGameId() {
