@@ -1,7 +1,11 @@
 # UX Improvement Plan: Board UI, Game Flow, Four-Human Play
 
 Status: Round 1 (S1–S6) implemented 2026-07-07 — commits e949b02 (S1/S2/S6),
-9abecb2 (S3), b20c529 (S4/S5). Rounds 2–3 proposed. Based on a full code review
+9abecb2 (S3), b20c529 (S4/S5). Round 2 (O1–O4) implemented 2026-07-08 —
+commits 1b25b39 (O1 sequencer, Fable), ff33919 (O2 grid layout), 01fd77e
+(O3/O4 server: AI lock, poll_events, presence; migration applied to prod),
+a48f974 (O3/O4 client: incremental polling, away badges, turn chime/banner/
+reminder). Round 3 (S7–S11) proposed. Awaiting deploy + live smoke test. Based on a full code review
 of `public/game.html`,
 `public/lobby.html`, `public/player.html`, `public/player-modal.js`, `Routes.php`,
 and `GameRuntimeService.php`.
