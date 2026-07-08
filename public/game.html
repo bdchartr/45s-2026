@@ -293,6 +293,55 @@
         0 6px 18px rgba(0,0,0,0.28); }
     }
 
+    /* ── O4: "away" badge ── warm, low-alarm pill on a stale human seat. */
+    .away-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid var(--line);
+      border-radius: 2px;
+      padding: 2px 7px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: var(--fs-xs);
+      font-weight: 500;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--warn);
+      background: rgba(196,122,30,0.10);
+    }
+    .away-badge .glyph { font-size: 12px; line-height: 1; }
+
+    /* ── O4: "your turn" attention pulse ── one-shot ring flourish on the
+       viewer's own zone when it just became their turn. Layered over (not
+       replacing) the steady .turn gold ring. */
+    .player-zone.your-turn-attn { animation: pz-attn 0.9s ease-out 2; }
+    @keyframes pz-attn {
+      0%   { box-shadow: 0 0 0 3px rgba(166,122,45,0.55), 0 0 22px rgba(166,122,45,0.35), 0 6px 18px rgba(0,0,0,0.28); }
+      40%  { box-shadow: 0 0 0 7px rgba(62,107,58,0.75), 0 0 40px rgba(62,107,58,0.55), 0 6px 18px rgba(0,0,0,0.28); }
+      100% { box-shadow: 0 0 0 3px rgba(166,122,45,0.55), 0 0 22px rgba(166,122,45,0.35), 0 6px 18px rgba(0,0,0,0.28); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .player-zone.your-turn-attn { animation: none; }
+    }
+
+    /* ── O4: "your turn" banner ── one-line, calm, non-blocking cue in the
+       status panel. Uses the good/green family, no motion of its own. */
+    .yt-banner {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 6px;
+      border: 1px solid var(--good);
+      border-radius: 2px;
+      padding: 4px 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: var(--fs-sm);
+      font-weight: 600;
+      letter-spacing: 0.5px;
+      color: var(--good);
+      background: rgba(62,107,58,0.10);
+    }
+
     /* ── Turn indicator pill ── static tag hanging off the table-facing edge */
     .turn-indicator {
       position: absolute;
@@ -1226,6 +1275,7 @@
       <div class="top-actions">
         <span class="chip" id="viewerMeta">—</span>
         <span class="chip" id="phaseMeta">—</span>
+        <button class="secondary" id="chimeToggleBtn" title="Turn-chime on/off" aria-label="Turn chime">🔔</button>
         <button class="secondary" id="refreshBtn">Refresh</button>
         <a href="/45/lobby.html">← Lobby</a>
       </div>
@@ -1313,6 +1363,16 @@
       inRejectLoop: false,
       currentHighBid: null,
       currentHighSeat: null,
+      // ── O3: incremental polling cursor + reconcile bookkeeping ──
+      pollCursor: 0,          // highest event seq the client holds (from get_state)
+      lastReconcileAt: 0,     // Date.now() of the last full reconcile (drift safety)
+      fullSyncRequested: false, // next tick must be a full get_state reconcile
+      // ── O4: turn-salience tracking ──
+      prevTurnKey: null,      // 'phase:seat' actionable-turn key from the previous reconcile
+      titleFlashId: null,     // interval id for the tab-title flash (window.setInterval)
+      reminderTimerId: null,  // sequencer loose-timer id for the "still your turn" reminder
+      chimeMuted: false,      // mirror of the persisted mute preference
+      audioCtx: null,         // lazily created WebAudio context (needs a user gesture)
     };
 
     FF.init({
@@ -1572,6 +1632,9 @@
      */
     function hardResetPresentation() {
       sequencer.cancelAll();
+      // cancelAll() killed all loose sequencer timers, including a pending
+      // gentle turn-reminder — drop the stale id so bookkeeping stays clean.
+      app.reminderTimerId = null;
       while (app.pendingFlyCards.length > 0) retireFlyCard(app.pendingFlyCards[0], true);
       app.trickDisplay = null;
       app.dealMaskedSides = null;
@@ -1828,6 +1891,163 @@
       catch (e) { /* ignore */ }
     }
 
+    // -------------------------------------------------------------------------
+    // O4: Turn salience — chime (WebAudio), mute toggle, title flash, reminder
+    // -------------------------------------------------------------------------
+
+    const CHIME_MUTE_KEY = 'wkapp45.turnChimeMuted';
+    const REMINDER_MS = 120000;              // gentle re-ding after ~2 min of inaction
+    const TITLE_NORMAL = document.title;      // '45'
+    const TITLE_FLASH  = '▶ Your turn — 45s';
+    const ACTIONABLE_PHASES = ['bidding', 'declare_trump', 'discard_phase', 'trick_play'];
+
+    function getChimeMuted() {
+      try { return localStorage.getItem(CHIME_MUTE_KEY) === '1'; }
+      catch (e) { return false; }
+    }
+    function setChimeMuted(muted) {
+      try { localStorage.setItem(CHIME_MUTE_KEY, muted ? '1' : '0'); }
+      catch (e) { /* ignore */ }
+    }
+
+    // Lazily create/resume the AudioContext. WebAudio needs a user gesture to
+    // start; we prime it on the first click/tap and treat pre-gesture calls as
+    // silent no-ops rather than errors.
+    function ensureAudioContext(fromGesture) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!app.audioCtx) {
+        if (!fromGesture) return null;      // don't create outside a gesture
+        try { app.audioCtx = new AC(); } catch (e) { return null; }
+      }
+      if (app.audioCtx.state === 'suspended' && fromGesture) {
+        try { app.audioCtx.resume(); } catch (e) { /* ignore */ }
+      }
+      return app.audioCtx;
+    }
+
+    // A soft two-note "ding" (E6 → A6) synthesised with two short sine
+    // envelopes — no audio file, no external asset.
+    function playTurnChime() {
+      if (app.chimeMuted) return;
+      const ctx = ensureAudioContext(false);
+      if (!ctx || ctx.state !== 'running') return;   // pre-gesture: stay silent
+      const now = ctx.currentTime;
+      [[1318.51, 0], [1760.0, 0.14]].forEach(function (pair) {
+        const freq = pair[0], at = now + pair[1];
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, at);
+        gain.gain.exponentialRampToValueAtTime(0.16, at + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.28);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(at);
+        osc.stop(at + 0.3);
+      });
+    }
+
+    function renderChimeToggle() {
+      const btn = byId('chimeToggleBtn');
+      if (!btn) return;
+      btn.textContent = app.chimeMuted ? '🔕' : '🔔';
+      btn.title = app.chimeMuted ? 'Turn chime is off — click to enable' : 'Turn chime is on — click to mute';
+      btn.setAttribute('aria-pressed', app.chimeMuted ? 'false' : 'true');
+    }
+
+    // Actionable-turn key for the viewer, or null if it isn't the viewer's turn
+    // to act. discard_phase is NOT turn-ordered: 'my turn' there means the
+    // viewer is seated and hasn't discarded yet.
+    function viewerActionableKey() {
+      const g = app.state || {};
+      const phase = String(g.current_phase || '');
+      if (!Number.isInteger(app.viewerSeat)) return null;
+      if (ACTIONABLE_PHASES.indexOf(phase) === -1) return null;
+      if (phase === 'discard_phase') {
+        return viewerHasDiscarded() ? null : ('discard_phase:' + app.viewerSeat);
+      }
+      const turnSeat = g.current_turn_seat != null ? Number(g.current_turn_seat) : null;
+      if (turnSeat === null || turnSeat !== Number(app.viewerSeat)) return null;
+      return phase + ':' + turnSeat;
+    }
+
+    // Flash the tab title while it's the viewer's turn AND the tab is hidden or
+    // unfocused. Cleared on focus, on turn end, and on hard reset.
+    function startTitleFlash() {
+      if (app.titleFlashId !== null) return;
+      let on = false;
+      app.titleFlashId = window.setInterval(function () {
+        on = !on;
+        document.title = on ? TITLE_FLASH : TITLE_NORMAL;
+      }, 2000);
+    }
+    function stopTitleFlash() {
+      if (app.titleFlashId !== null) {
+        window.clearInterval(app.titleFlashId);
+        app.titleFlashId = null;
+      }
+      document.title = TITLE_NORMAL;
+    }
+    function updateTitleFlash() {
+      const shouldFlash = viewerActionableKey() !== null && (document.hidden || !document.hasFocus());
+      if (shouldFlash) startTitleFlash();
+      else stopTitleFlash();
+    }
+
+    // Clear any pending gentle reminder (turn ended, refreshed, or reset).
+    function clearTurnReminder() {
+      if (app.reminderTimerId !== null) {
+        sequencer.clearTimeout(app.reminderTimerId);
+        app.reminderTimerId = null;
+      }
+    }
+
+    // One-shot attention flourish on the viewer's own zone; respects
+    // prefers-reduced-motion via the CSS rule that zeroes the animation.
+    function runYourTurnAttention() {
+      const zone = byId('zone-south');
+      if (!zone) return;
+      zone.classList.remove('your-turn-attn');
+      // reflow so re-adding the class restarts the animation
+      void zone.offsetWidth;
+      zone.classList.add('your-turn-attn');
+    }
+
+    // Called on every full reconcile after state is loaded. Detects the
+    // "it just became my turn" transition and fires banner attention + chime +
+    // title flash + a single delayed gentle reminder.
+    function updateTurnSalience() {
+      const key = viewerActionableKey();
+      const changed = key !== app.prevTurnKey;
+
+      if (changed) {
+        clearTurnReminder();
+        if (key !== null) {
+          // Just became the viewer's turn. Fire the flourish + chime once the
+          // presentation queue drains (runs immediately when already idle), so
+          // the cue lands when the board actually becomes actionable — the
+          // same gate deriveUiState uses for overlays.
+          sequencer.onIdle(function () {
+            if (viewerActionableKey() === key) {
+              runYourTurnAttention();
+              playTurnChime();
+            }
+          });
+          // Gentle, once-only reminder if still their turn after ~2 minutes.
+          app.reminderTimerId = sequencer.setTimeout(function () {
+            app.reminderTimerId = null;
+            if (viewerActionableKey() === key) {
+              playTurnChime();
+              runYourTurnAttention();
+            }
+          }, REMINDER_MS);
+        }
+        app.prevTurnKey = key;
+      }
+      updateTitleFlash();
+    }
+
     // Count tricks won per team for the hand ending at the given hand_scored event.
     function tricksTakenByTeam(handScoredEv) {
       const tricks = { 0: 0, 1: 0 };
@@ -2079,6 +2299,17 @@
         }
       }
 
+      // O4: "your turn" banner — shown whenever the viewer has an actionable
+      // turn and no presentation/POST is masking the board. discard_phase
+      // counts as actionable until the viewer has discarded.
+      let banner = { kind: 'none' };
+      if (!presenting) {
+        const actionable = phase === 'discard_phase'
+          ? (seated && !discarded)
+          : (myTurn && ACTIONABLE_PHASES.indexOf(phase) !== -1);
+        if (actionable) banner = { kind: 'your_turn' };
+      }
+
       return {
         phase: phase,
         seated: seated,
@@ -2089,6 +2320,7 @@
         discarded: discarded,
         handMode: handMode,
         overlay: overlay,
+        banner: banner,
       };
     }
 
@@ -2284,8 +2516,32 @@
       } else if (ui.myTurn) {
         el.appendChild(mk('div', 'sp-turn your-turn', 'Your turn'));
       } else if (ui.turnSeat !== null && ui.phase) {
-        el.appendChild(mk('div', 'sp-turn', 'Waiting for ' + seatDisplayName(ui.turnSeat) + '…'));
+        // O4: name the seat we're waiting on, and note if that player is away
+        // so the table knows to give them a call. Presence is informational.
+        const waitP = playerBySeat(ui.turnSeat);
+        const awayHint = isPlayerAway(waitP) ? ' (away — give them a call!)' : '';
+        el.appendChild(mk('div', 'sp-turn', 'Waiting for ' + seatDisplayName(ui.turnSeat) + '…' + awayHint));
       }
+
+      // O4: prominent-but-calm "Your turn" banner.
+      if (ui.banner && ui.banner.kind === 'your_turn') {
+        const b = mk('div', 'yt-banner');
+        b.appendChild(mk('span', 'glyph', '▶'));
+        b.appendChild(document.createTextNode('Your turn'));
+        el.appendChild(b);
+      }
+    }
+
+    // O4: a seated human is "away" when unseen for >30s. AI seats, open seats,
+    // and never-seen (null) rows are never flagged.
+    const AWAY_THRESHOLD_SEC = 30;
+    function isPlayerAway(p) {
+      if (!p) return false;
+      if (Number(p.is_ai) === 1) return false;
+      if (!p.user_id) return false;
+      const s = p.seconds_since_seen;
+      if (s === null || s === undefined) return false;
+      return Number(s) > AWAY_THRESHOLD_SEC;
     }
 
     // -------------------------------------------------------------------------
@@ -2489,6 +2745,10 @@
         if (Number(p.connected) !== 1) statusBits.push('disconnected');
       }
 
+      // O4: "away" badge for a seated human who hasn't been seen in >30s.
+      // Never for the viewer's own seat (you're obviously here).
+      const showAway = !isViewer && isPlayerAway(p);
+
       // Bid badge element — only visible during bidding and declare_trump phases
       var bidBadgeEl = null;
       var currentPhase = String(g.current_phase || '');
@@ -2528,6 +2788,14 @@
       // Meta row
       const metaDiv = mk('div', 'player-meta');
       metaDiv.textContent = statusBits.length ? statusBits.join(' · ') : ' ';
+      if (showAway) {
+        // O4: warm little "away" pill inline in the meta row.
+        const awayEl = mk('span', 'away-badge');
+        awayEl.appendChild(mk('span', 'glyph', '☾'));
+        awayEl.appendChild(document.createTextNode('away'));
+        if (statusBits.length) metaDiv.appendChild(document.createTextNode(' · '));
+        metaDiv.appendChild(awayEl);
+      }
       // Tricks-this-hand pill (only relevant once trick play has started)
       let tricksPill = null;
       let tricksCount = 0;
@@ -3068,6 +3336,8 @@
           app.dealMaskedSides = null;
           app.presentationInit = false;
           renderBoard();
+          // O4: signed out — no actionable turn; stops the title flash too.
+          updateTurnSalience();
           app.pollFailCount = 0;
           return;
         }
@@ -3080,6 +3350,8 @@
         app.events        = state.events || [];
         app.viewerHand    = Array.isArray(state.viewer_hand) ? state.viewer_hand : [];
         app.viewerSeat    = findViewerSeat();
+        // O3: advance the cheap-poll cursor to the newest seq we now hold.
+        app.pollCursor    = latestEventSeq(app.events);
         app.bidSubPhase   = state.bid_sub_phase || null;
         app.inRejectLoop  = !!state.in_reject_loop;
         app.currentHighBid  = state.current_high_bid || null;
@@ -3092,6 +3364,11 @@
           app.selectedDiscards = [];
         }
         renderBoard();
+
+        // O3: mark the reconcile time (drift-safety clock for the cheap tick).
+        app.lastReconcileAt = Date.now();
+        // O4: detect "it just became my turn" and fire chime/banner/flash.
+        updateTurnSalience();
 
         // Successful poll — reset failure counter and clear any reconnecting banner
         app.pollFailCount = 0;
@@ -3135,9 +3412,58 @@
         }
     }
 
-    const refreshAll = FF.createRefreshGuard(async function () {
-      try {
+    // ── O3: incremental polling ──────────────────────────────────────────
+    // The steady-state loop is a cheap poll_events summary check; a full
+    // get_state reconcile runs only when something changed, when explicitly
+    // requested (boot, user actions, Refresh, tab became visible), or every
+    // RECONCILE_INTERVAL_MS as drift safety. All derived state stays
+    // server-authoritative: events from the cheap tick are never applied
+    // directly — they only signal "reconcile now".
+    const RECONCILE_INTERVAL_MS = 30000;
+    const POLL_VISIBLE_MS = 2000;
+    const POLL_HIDDEN_MS  = 10000;
+
+    async function _syncTickBody() {
+      const wantFull = app.fullSyncRequested
+        || !(app.me && app.me.authenticated)         // auth flow lives in the full path
+        || !Number.isInteger(app.viewerSeat)          // spectators can't call poll_events
+        || app.lastReconcileAt === 0
+        || (Date.now() - app.lastReconcileAt) >= RECONCILE_INTERVAL_MS
+        || (app.pollFailCount || 0) > 0;              // recovering: reconcile + clear status
+
+      if (wantFull) {
+        app.fullSyncRequested = false;
         await _refreshAllBody();
+        return;
+      }
+
+      // Cheap tick: no new events AND unchanged phase/turn/max_seq → done.
+      const res = await api('/api/game/poll_events?game_id=' + encodeURIComponent(app.gameId)
+        + '&after_seq=' + encodeURIComponent(app.pollCursor));
+      const g = res.game || {};
+      const cur = app.state || {};
+      // NB: not asIntOrNull — Number(null) is 0, which would alias "no turn"
+      // with seat 0. Keep null distinct.
+      const turnOf = function (v) { return (v === null || v === undefined) ? null : Number(v); };
+      const changed = (Array.isArray(res.events) && res.events.length > 0)
+        || Number(res.last_seq || 0) > Number(app.pollCursor)
+        || Number(g.max_seq || 0) > Number(app.pollCursor)
+        || String(g.current_phase || '') !== String(cur.current_phase || '')
+        || turnOf(g.current_turn_seat) !== turnOf(cur.current_turn_seat);
+
+      if (changed) {
+        // Something moved — run the authoritative reconcile (viewer_hand,
+        // players, scores, bid_sub_phase, presence all come from get_state).
+        await _refreshAllBody();
+      }
+    }
+
+    // One guard wraps BOTH tick flavours so a cheap poll and a heavy
+    // reconcile can never run concurrently; the shared failure counter
+    // drives the existing "Reconnecting…" status for either kind.
+    const runSyncTick = FF.createRefreshGuard(async function () {
+      try {
+        await _syncTickBody();
       } catch (err) {
         app.pollFailCount = (app.pollFailCount || 0) + 1;
         if (app.pollFailCount >= 2) {
@@ -3147,6 +3473,15 @@
         }
       }
     });
+
+    // Full-reconcile request — same call sites as before (boot, post-action
+    // refreshes, Refresh button, visibilitychange). Goes through the shared
+    // guard; if a tick is mid-flight the guard queues exactly one re-run and
+    // the flag makes that re-run a full reconcile.
+    function refreshAll() {
+      app.fullSyncRequested = true;
+      return runSyncTick();
+    }
 
     async function submitBid(rawBid) {
       if (app.actionInProgress) return;
@@ -3614,6 +3949,40 @@
         hardResetPresentation();
         refreshAll();
       });
+
+      // O4: turn-chime mute toggle (🔔/🔕), persisted like handResultAutoAdvance.
+      byId('chimeToggleBtn').addEventListener('click', function () {
+        app.chimeMuted = !app.chimeMuted;
+        setChimeMuted(app.chimeMuted);
+        renderChimeToggle();
+        if (!app.chimeMuted) {
+          // We're inside a user gesture: prime the AudioContext and play a
+          // preview so the player hears what "on" sounds like. If the context
+          // is still resuming, ring once it reports running.
+          const ctx = ensureAudioContext(true);
+          if (ctx && ctx.state !== 'running' && typeof ctx.resume === 'function') {
+            ctx.resume().then(playTurnChime).catch(function () { /* stay silent */ });
+          } else {
+            playTurnChime();
+          }
+        }
+      });
+
+      // O4: WebAudio needs a user gesture before it can produce sound.
+      // Prime/resume the context on any tap or click; pre-gesture chime
+      // attempts are silent no-ops by design.
+      document.addEventListener('pointerdown', function () {
+        if (!app.chimeMuted) ensureAudioContext(true);
+      }, { capture: true, passive: true });
+
+      // O3: full reconcile immediately when the tab becomes visible again;
+      // O4: keep the title flash in sync with visibility/focus changes.
+      document.addEventListener('visibilitychange', function () {
+        updateTitleFlash();
+        if (!document.hidden) refreshAll();
+      });
+      window.addEventListener('focus', updateTitleFlash);
+      window.addEventListener('blur', updateTitleFlash);
     }
 
     function parseGameId() {
@@ -3630,12 +3999,24 @@
         return;
       }
 
+      app.chimeMuted = getChimeMuted();
+      renderChimeToggle();
       bindEvents();
-      await refreshAll();
+      await refreshAll();   // first load is always a full reconcile (auth + join flows)
 
+      // O3: the base tick fires every 2s; while the tab is hidden only every
+      // 5th tick runs (~10s), and each tick is a cheap poll_events summary
+      // check unless a full reconcile is due (see _syncTickBody).
+      let hiddenTickSkip = 0;
       app.pollingId = window.setInterval(function () {
-        refreshAll();
-      }, 2000);
+        if (document.hidden) {
+          hiddenTickSkip = (hiddenTickSkip + 1) % Math.round(POLL_HIDDEN_MS / POLL_VISIBLE_MS);
+          if (hiddenTickSkip !== 0) return;
+        } else {
+          hiddenTickSkip = 0;
+        }
+        runSyncTick();
+      }, POLL_VISIBLE_MS);
     }
 
     boot();
