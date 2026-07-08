@@ -670,6 +670,47 @@ final class RoutesIntegrationTest extends TestCase
         $this->assertTrue($payload['ok'] ?? false);
     }
 
+    public function testPollEventsIncludesGameSummary(): void
+    {
+        [$pdo, $gameId] = $this->bootstrapWithGames();
+        $pdo->exec("INSERT INTO game_players (game_id, seat, user_id, is_ai, team, connected) VALUES ($gameId, 0, 2, 0, 0, 1)");
+
+        $app = $this->buildApp();
+        $this->seedCsrfToken(userId: 2);
+
+        $response = $app->handle($this->getRequest('/api/game/poll_events?game_id=' . $gameId));
+        $payload  = json_decode((string) $response->getBody(), true);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertTrue($payload['ok'] ?? false);
+        $this->assertArrayHasKey('game', $payload, 'poll_events must additively return a game summary');
+        $this->assertIsArray($payload['game']);
+        $this->assertArrayHasKey('current_phase', $payload['game']);
+        $this->assertArrayHasKey('current_turn_seat', $payload['game']);
+        $this->assertArrayHasKey('max_seq', $payload['game']);
+        // Backward-compatible fields remain.
+        $this->assertArrayHasKey('events', $payload);
+        $this->assertArrayHasKey('last_seq', $payload);
+    }
+
+    public function testPollEventsWritesPresenceHeartbeatForSeatedViewer(): void
+    {
+        [$pdo, $gameId] = $this->bootstrapWithGames();
+        $pdo->exec("INSERT INTO game_players (game_id, seat, user_id, is_ai, team, connected) VALUES ($gameId, 0, 2, 0, 0, 1)");
+
+        // Precondition: never seen.
+        $before = $pdo->query("SELECT last_seen_at FROM game_players WHERE game_id = $gameId AND seat = 0")->fetch(\PDO::FETCH_ASSOC);
+        $this->assertNull($before['last_seen_at']);
+
+        $app = $this->buildApp();
+        $this->seedCsrfToken(userId: 2);
+        $response = $app->handle($this->getRequest('/api/game/poll_events?game_id=' . $gameId));
+        $this->assertSame(200, $response->getStatusCode());
+
+        $after = $pdo->query("SELECT last_seen_at FROM game_players WHERE game_id = $gameId AND seat = 0")->fetch(\PDO::FETCH_ASSOC);
+        $this->assertNotNull($after['last_seen_at'], 'poll_events must stamp last_seen_at for the viewer seat');
+    }
+
     // ── Rate limiting ─────────────────────────────────────────────────────────
 
     public function testLoginRateLimitedPerIpAcrossDifferentUsernames(): void
@@ -908,7 +949,8 @@ final class RoutesIntegrationTest extends TestCase
                 is_ai INTEGER NOT NULL DEFAULT 0,
                 team INTEGER NOT NULL DEFAULT 0,
                 connected INTEGER NOT NULL DEFAULT 1,
-                display_name TEXT NULL
+                display_name TEXT NULL,
+                last_seen_at TEXT NULL
             )'
         );
 

@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS game_players (
   CONSTRAINT fk_game_players_user FOREIGN KEY (user_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- Presence heartbeat (see sql/migrate_add_last_seen.sql). Informational only.
+ALTER TABLE game_players ADD COLUMN IF NOT EXISTS last_seen_at DATETIME NULL DEFAULT NULL;
+
 CREATE TABLE IF NOT EXISTS game_events (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
   game_id BIGINT UNSIGNED NOT NULL,

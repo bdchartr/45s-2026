@@ -1180,15 +1180,32 @@ final class Routes
                     return $json($response, ['ok' => false, 'error' => 'forbidden_for_viewer'], 403);
                 }
 
+                // Presence heartbeat: record that the viewer's seat was seen.
+                // Throttled inside the repo; informational only (no auto-play).
+                $viewerSeat = $repo->findSeatForUser($gameId, $viewerUserId);
+                if ($viewerSeat !== null) {
+                    $repo->touchLastSeen($gameId, $viewerSeat);
+                }
+
                 // Advance AI turns so the returned state already reflects AI moves.
-                (new GameRuntimeService($repo))->runAiTurns($gameId, new AlgorithmicMoveProvider());
+                // Guarded by a per-game advisory lock so overlapping polls from
+                // several humans cannot double-dispatch an AI move. If another
+                // request already holds the lock, skip advancement this poll —
+                // that request is advancing and the next poll will pick it up.
+                if ($repo->acquireAiLock($gameId)) {
+                    try {
+                        (new GameRuntimeService($repo))->runAiTurns($gameId, new AlgorithmicMoveProvider());
+                    } finally {
+                        $repo->releaseAiLock($gameId);
+                    }
+                }
 
                 // Re-fetch state after AI may have mutated it
                 $state = $repo->findGameState($gameId) ?? $state;
 
                 $players    = $repo->listPlayers($gameId);
                 $events     = $repo->listEventsAfter($gameId, 0, 300);
-                $viewerSeat = $repo->findSeatForUser($gameId, $viewerUserId);
+                // $viewerSeat already resolved above for the presence heartbeat.
                 $currentHand = $repo->findCurrentHand($gameId);
 
                 // Authoritative hand from hand_cards table
@@ -1266,16 +1283,46 @@ final class Routes
             $repo = $authn['repo'];
             $viewerUserId = (int) $authn['user_id'];
             $isPrivileged = $repo->userIsOwnerOrAdmin($viewerUserId);
-            if (!$isPrivileged && !$repo->userInGame($viewerUserId, $gameId)) {
+            $viewerSeat   = $repo->findSeatForUser($gameId, $viewerUserId);
+            if (!$isPrivileged && $viewerSeat === null) {
                 return $json($response, ['ok' => false, 'error' => 'forbidden_for_viewer'], 403);
             }
 
+            // Presence heartbeat for a poll_events-only client (see get_state).
+            if ($viewerSeat !== null) {
+                $repo->touchLastSeen($gameId, $viewerSeat);
+            }
+
+            // Advance AI turns under the same per-game advisory lock so a client
+            // that polls only poll_events (no get_state) does not stall the game
+            // when it is an AI seat's turn.
+            if ($repo->acquireAiLock($gameId)) {
+                try {
+                    (new GameRuntimeService($repo))->runAiTurns($gameId, new AlgorithmicMoveProvider());
+                } finally {
+                    $repo->releaseAiLock($gameId);
+                }
+            }
+
             $events = $repo->listEventsAfter($gameId, $afterSeq, 100);
+            $lastSeq = empty($events)
+                ? $afterSeq
+                : (int) $events[array_key_last($events)]['seq_no'];
+
+            // Additive game summary so a since_seq client can cheaply detect
+            // "something changed, do a full reconcile" without a full get_state.
+            $state = $repo->findGameState($gameId);
+            $game = $state === null ? null : [
+                'current_phase'     => $state['current_phase'] ?? null,
+                'current_turn_seat' => isset($state['current_turn_seat']) ? (int) $state['current_turn_seat'] : null,
+                'max_seq'           => $repo->maxEventSeq($gameId),
+            ];
 
             return $json($response, [
                 'ok' => true,
                 'events' => $events,
-                'last_seq' => empty($events) ? $afterSeq : (int) $events[array_key_last($events)]['seq_no'],
+                'last_seq' => $lastSeq,
+                'game' => $game,
             ]);
         });
 

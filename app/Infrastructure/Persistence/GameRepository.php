@@ -6,6 +6,9 @@ namespace FortyFives\Infrastructure\Persistence;
 
 class GameRepository
 {
+    /** Cached feature-detection of the game_players.last_seen_at column. */
+    private ?bool $hasLastSeenColumn = null;
+
     public function __construct(private readonly Database $db)
     {
     }
@@ -554,6 +557,138 @@ class GameRepository
         ]);
     }
 
+    /**
+     * Acquire a per-game advisory lock so only one request advances AI turns
+     * at a time. Prevents overlapping get_state / poll_events polls from
+     * double-dispatching an AI move when several humans poll concurrently.
+     *
+     * MySQL: SELECT GET_LOCK(name, 0) — non-blocking, returns 1 on success.
+     * Non-MySQL backends (e.g. the SQLite test DB) have no session-level
+     * advisory lock; there we degrade to "acquired" (a single-threaded test
+     * process cannot race with itself), so callers behave normally.
+     *
+     * @return bool true if the caller may proceed to advance AI turns.
+     */
+    public function acquireAiLock(int $gameId): bool
+    {
+        if ($this->db->driver() !== 'mysql') {
+            return true; // no advisory locks; treat as acquired (no-op)
+        }
+
+        try {
+            $stmt = $this->db->pdo()->prepare('SELECT GET_LOCK(:name, 0) AS got');
+            $stmt->execute(['name' => $this->aiLockName($gameId)]);
+            $row = $stmt->fetch();
+
+            return $row !== false && (int) ($row['got'] ?? 0) === 1;
+        } catch (\Throwable) {
+            // If the lock cannot be evaluated, do not block gameplay.
+            return true;
+        }
+    }
+
+    /**
+     * Release the per-game AI advisory lock acquired via acquireAiLock().
+     * No-op on non-MySQL backends and swallows errors so it is safe to call
+     * unconditionally in a finally-equivalent block.
+     */
+    public function releaseAiLock(int $gameId): void
+    {
+        if ($this->db->driver() !== 'mysql') {
+            return;
+        }
+
+        try {
+            $stmt = $this->db->pdo()->prepare('SELECT RELEASE_LOCK(:name)');
+            $stmt->execute(['name' => $this->aiLockName($gameId)]);
+        } catch (\Throwable) {
+            // Best-effort: the lock is auto-released when the session ends.
+        }
+    }
+
+    private function aiLockName(int $gameId): string
+    {
+        return 'ff45_ai_' . $gameId;
+    }
+
+    /**
+     * Presence heartbeat: record that the viewer's seat was seen polling.
+     * Throttled to at most one write per ~5s per seat to avoid a write on
+     * every 2s poll. Degrades to a no-op if the last_seen_at column is absent
+     * (e.g. before the migration has run, or on a stripped-down test schema).
+     */
+    public function touchLastSeen(int $gameId, int $seat): void
+    {
+        if (!$this->hasLastSeenColumn()) {
+            return;
+        }
+
+        try {
+            $sql = 'UPDATE game_players
+                    SET last_seen_at = ' . $this->nowExpr() . '
+                    WHERE game_id = :game_id AND seat = :seat
+                      AND (last_seen_at IS NULL
+                           OR last_seen_at < ' . $this->staleThresholdExpr() . ')';
+            $stmt = $this->db->pdo()->prepare($sql);
+            $stmt->execute(['game_id' => $gameId, 'seat' => $seat]);
+        } catch (\Throwable) {
+            // Presence is informational; never fail a poll over it.
+        }
+    }
+
+    /** Highest event seq_no for a game (0 if none). Cheap change-detection cursor. */
+    public function maxEventSeq(int $gameId): int
+    {
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT COALESCE(MAX(seq_no), 0) AS max_seq FROM game_events WHERE game_id = :game_id'
+        );
+        $stmt->execute(['game_id' => $gameId]);
+        $row = $stmt->fetch();
+
+        return $row ? (int) $row['max_seq'] : 0;
+    }
+
+    /** SQL expression for "now", portable across MySQL and SQLite. */
+    private function nowExpr(): string
+    {
+        return $this->db->driver() === 'sqlite' ? "datetime('now')" : 'NOW()';
+    }
+
+    /** SQL expression for "now minus 5 seconds", portable across MySQL and SQLite. */
+    private function staleThresholdExpr(): string
+    {
+        return $this->db->driver() === 'sqlite'
+            ? "datetime('now', '-5 seconds')"
+            : 'DATE_SUB(NOW(), INTERVAL 5 SECOND)';
+    }
+
+    /** True when game_players has the presence heartbeat column. */
+    private function hasLastSeenColumn(): bool
+    {
+        if ($this->hasLastSeenColumn !== null) {
+            return $this->hasLastSeenColumn;
+        }
+
+        try {
+            if ($this->db->driver() === 'sqlite') {
+                $stmt = $this->db->pdo()->query('PRAGMA table_info(game_players)');
+                $cols = $stmt ? $stmt->fetchAll() : [];
+                foreach ($cols as $col) {
+                    if (($col['name'] ?? null) === 'last_seen_at') {
+                        return $this->hasLastSeenColumn = true;
+                    }
+                }
+                return $this->hasLastSeenColumn = false;
+            }
+
+            // MySQL and others: probe by selecting the column.
+            $this->db->pdo()->query('SELECT last_seen_at FROM game_players LIMIT 0');
+            return $this->hasLastSeenColumn = true;
+        } catch (\Throwable) {
+            return $this->hasLastSeenColumn = false;
+        }
+    }
+
     public function listJoinableGamesForUser(int $userId, int $limit = 200): array
     {
         $sql = 'SELECT
@@ -647,10 +782,21 @@ class GameRepository
 
     public function listPlayers(int $gameId): array
     {
+        // Additively expose presence data when the heartbeat column exists.
+        // seconds_since_seen lets the client render an "away" badge (threshold
+        // is client-side policy); NULL means never seen since the feature landed.
+        $presenceSelect = '';
+        if ($this->hasLastSeenColumn()) {
+            $secondsSince = $this->db->driver() === 'sqlite'
+                ? "CAST(strftime('%s', 'now') - strftime('%s', gp.last_seen_at) AS INTEGER)"
+                : 'TIMESTAMPDIFF(SECOND, gp.last_seen_at, NOW())';
+            $presenceSelect = ", gp.last_seen_at, {$secondsSince} AS seconds_since_seen";
+        }
+
         $sql = 'SELECT gp.seat, gp.user_id, gp.is_ai, gp.team, gp.connected,
                        u.username,
                        COALESCE(gp.display_name, u.nickname, u.username) AS display_name,
-                       u.avatar_code
+                       u.avatar_code' . $presenceSelect . '
                 FROM game_players gp
                 LEFT JOIN users u ON u.id = gp.user_id
                 WHERE gp.game_id = :game_id

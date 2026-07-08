@@ -1,6 +1,7 @@
 <?php
 // One-shot migration runner. Run from project root on the server:
-//   php sql/run_migration.php
+//   php sql/run_migration.php [migrate_file.sql]
+// Defaults to migrate_add_hand_tables.sql when no file is given.
 // Reads server/config.php for DB credentials. Safe to run more than once.
 
 $configPath = __DIR__ . '/../server/config.php';
@@ -30,7 +31,16 @@ try {
     exit(1);
 }
 
-$sql = file_get_contents(__DIR__ . '/migrate_add_hand_tables.sql');
+$migrationFile = $argv[1] ?? 'migrate_add_hand_tables.sql';
+// Guard against path traversal: only bare filenames in this directory.
+$migrationFile = basename($migrationFile);
+$migrationPath = __DIR__ . '/' . $migrationFile;
+if (!file_exists($migrationPath)) {
+    fwrite(STDERR, "ERROR: Migration file not found: {$migrationFile}\n");
+    exit(1);
+}
+
+$sql = file_get_contents($migrationPath);
 if ($sql === false) {
     fwrite(STDERR, "ERROR: Cannot read migration file.\n");
     exit(1);
@@ -46,9 +56,11 @@ $ok = true;
 foreach ($statements as $stmt) {
     try {
         $pdo->exec($stmt);
-        // Print table name from CREATE TABLE statement
+        // Print table name from CREATE TABLE / ALTER TABLE statement
         if (preg_match('/CREATE TABLE IF NOT EXISTS (\w+)/i', $stmt, $m)) {
             echo "  OK: {$m[1]}\n";
+        } elseif (preg_match('/ALTER TABLE (\w+)/i', $stmt, $m)) {
+            echo "  OK: ALTER {$m[1]}\n";
         }
     } catch (PDOException $e) {
         fwrite(STDERR, "FAILED: " . $e->getMessage() . "\n");

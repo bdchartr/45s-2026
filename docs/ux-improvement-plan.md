@@ -174,6 +174,12 @@ updated. Design and implement:
   badge on the seat so the table knows who to call.
 *Accept:* closing a tab shows "away" on other screens within ~30 s; an
 inattentive player's phone visibly/audibly signals their turn.
+*Server side (done):* `game_players.last_seen_at` (migrate_add_last_seen.sql),
+stamped on get_state/poll_events for the viewer's own seat, throttled to one
+write per ~5 s per seat; `listPlayers` additively returns `last_seen_at` +
+`seconds_since_seen`. Per the waits-indefinitely policy above, the server
+implements **no** auto-play, AI takeover, or forfeit timers — presence is
+informational only.
 
 ## Round 3 — Family-friendly polish (Sonnet, after O1/O2 land)
 
