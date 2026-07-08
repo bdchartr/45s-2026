@@ -1196,6 +1196,7 @@
     </section>
   </div>
 
+  <script src="js/api.js"></script>
   <script src="player-modal.js"></script>
   <script>
     window.APP_BASE_PATH  = '/45';
@@ -1216,9 +1217,8 @@
       viewerHand: [],
       selectedDiscards: [],  // card codes selected for discard
       pollingId: null,
-      refreshing: false,
-      needsRefresh: false,
       actionInProgress: false,
+      pollFailCount: 0,
       renderedTrickCards: { north: null, south: null, west: null, east: null },
       trickAnimation: null,
       trickAnimationTimers: [],
@@ -1230,6 +1230,11 @@
       currentHighBid: null,
       currentHighSeat: null,
     };
+
+    FF.init({
+      basePath:     app.basePath,
+      getCsrfToken: function () { return app.csrf; },
+    });
 
     const SUIT_SYM  = { C: '♣', D: '♦', H: '♥', S: '♠' };
     const SUIT_NAME = { C: 'Clubs', D: 'Diamonds', H: 'Hearts', S: 'Spades' };
@@ -2123,31 +2128,9 @@
     }
 
 
-    function jsonHeaders(withCsrf) {
-      const h = { 'Content-Type': 'application/json' };
-      if (withCsrf && app.csrf) h['X-CSRF-Token'] = app.csrf;
-      return h;
-    }
-
-    async function api(path, method, body, withCsrf) {
-      const opts = {
-        method: method || 'GET',
-        credentials: 'same-origin',
-        headers: jsonHeaders(!!withCsrf),
-      };
-      if (body !== undefined && body !== null) opts.body = JSON.stringify(body);
-
-      const res = await fetch(app.basePath + path, opts);
-      const data = await res.json().catch(function () { return {}; });
-      if (!res.ok) {
-        // Action endpoints return { ok:false, code, message }; auth/system
-        // endpoints use { ok:false, error }. Prefer the human-readable
-        // message, fall back to code, then the legacy error field.
-        const msg = (data && (data.message || data.code || data.error))
-                    || ('http_' + res.status);
-        throw new Error(msg);
-      }
-      return data;
+    // api() delegated to the shared FF.api() wrapper (js/api.js)
+    function api(path, method, body, withCsrf) {
+      return FF.api(path, method, body, withCsrf);
     }
 
     function relToSide(rel) {
@@ -2794,11 +2777,8 @@
       return null;
     }
 
-    async function refreshAll() {
-      if (app.refreshing) { app.needsRefresh = true; return; }
-      app.refreshing = true;
-      app.needsRefresh = false;
-      try {
+    // refreshAll is wrapped with FF.createRefreshGuard (defined after the body below)
+    async function _refreshAllBody() {
         const previousMaxSeq = app.maxEventSeq || 0;
         const me = await api('/api/auth/me');
         app.me = me;
@@ -2825,6 +2805,7 @@
           app.viewerHand = [];
           app.viewerSeat = null;
           renderBoard();
+          app.pollFailCount = 0;
           return;
         }
 
@@ -2850,18 +2831,27 @@
         }
         renderBoard();
 
+        // Successful poll — reset failure counter and clear any reconnecting banner
+        app.pollFailCount = 0;
         if (app.viewerSeat === null) {
           status('You are signed in but not seated in this game.', 'error');
         } else {
           status('');
         }
-      } catch (err) {
-        status('Refresh failed: ' + err.message, 'error');
-      } finally {
-        app.refreshing = false;
-        if (app.needsRefresh) refreshAll();
-      }
     }
+
+    const refreshAll = FF.createRefreshGuard(async function () {
+      try {
+        await _refreshAllBody();
+      } catch (err) {
+        app.pollFailCount = (app.pollFailCount || 0) + 1;
+        if (app.pollFailCount >= 2) {
+          status('Reconnecting…', 'error');
+        } else {
+          status('Refresh failed: ' + err.message, 'error');
+        }
+      }
+    });
 
     async function submitBid(rawBid) {
       if (app.actionInProgress) return;

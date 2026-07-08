@@ -158,11 +158,17 @@
     </div>
   </div>
 
+  <script src="js/api.js"></script>
   <script>
     const BASE  = '/45';
     let CSRF    = '';
     let ME_ID   = null;
     let currentUserId = null;
+
+    FF.init({
+      basePath:     BASE,
+      getCsrfToken: function () { return CSRF; },
+    });
 
     // ── Avatars ──────────────────────────────────────────────────────────────
     const AVATARS = [
@@ -194,14 +200,9 @@
     }
 
     // ── API ──────────────────────────────────────────────────────────────────
-    async function api(path, method = 'GET', body = null) {
-      const opts = { method, credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF } };
-      if (body) opts.body = JSON.stringify(body);
-      const res = await fetch(BASE + path, opts);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((data && data.error) || 'http_' + res.status);
-      return data;
+    // Delegates to FF.api() (js/api.js); always sends CSRF to match original behaviour.
+    function api(path, method, body) {
+      return FF.api(path, method, body, /*withCsrf=*/true);
     }
 
     // ── Chart ────────────────────────────────────────────────────────────────

@@ -1336,6 +1336,7 @@
   <!-- Legacy compat: authStatus referenced by logoutUser -->
   <div id="authStatus" style="display:none"></div>
 
+  <script src="js/api.js"></script>
   <script src="player-modal.js"></script>
   <script>
     const state = {
@@ -1347,9 +1348,12 @@
       basePath: '/45',
       nextPath: null,
       lobbyUsers: [],
-      lobbyRefreshing: false,
-      lobbyNeedsRefresh: false,
     };
+
+    FF.init({
+      basePath:     state.basePath,
+      getCsrfToken: function () { return state.csrfToken; },
+    });
 
     window.APP_BASE_PATH  = '/45';
     window.APP_CSRF_TOKEN = '';
@@ -1361,12 +1365,6 @@
       if (cls) e.className = cls;
       if (text != null) e.textContent = String(text);
       return e;
-    }
-
-    function jsonHeaders(withCsrf = false) {
-      const h = { 'Content-Type': 'application/json' };
-      if (withCsrf && state.csrfToken) h['X-CSRF-Token'] = state.csrfToken;
-      return h;
     }
 
     function setStatus(id, text, level = 'muted') {
@@ -1619,13 +1617,9 @@
       if (next) window.location.href = next;
     }
 
-    async function api(path, method = 'GET', body = null, withCsrf = false) {
-      const opts = { method, headers: jsonHeaders(withCsrf), credentials: 'same-origin' };
-      if (body !== null) opts.body = JSON.stringify(body);
-      const res  = await fetch(state.basePath + path, opts);
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error((data && data.error) ? data.error : 'http_' + res.status);
-      return data;
+    // api() delegated to the shared FF.api() wrapper (js/api.js)
+    function api(path, method, body, withCsrf) {
+      return FF.api(path, method, body, withCsrf);
     }
 
     async function refreshAuth() {
@@ -2224,11 +2218,9 @@
 
     // ── Lobby refresh ─────────────────────────────────────────────────────────
 
-    async function refreshLobby() {
+    // refreshLobby is wrapped with FF.createRefreshGuard (defined below)
+    const refreshLobby = FF.createRefreshGuard(async function () {
       if (!state.userId) { clearGameSections(); byId('adminPanel').style.display = 'none'; return; }
-      if (state.lobbyRefreshing) { state.lobbyNeedsRefresh = true; return; }
-      state.lobbyRefreshing = true;
-      state.lobbyNeedsRefresh = false;
 
       try {
         const requests = [
@@ -2280,11 +2272,8 @@
 
       } catch (err) {
         setLobbyStatus('Could not load games: ' + err.message, 'error');
-      } finally {
-        state.lobbyRefreshing = false;
-        if (state.lobbyNeedsRefresh) refreshLobby();
       }
-    }
+    });
 
     // ── Init ──────────────────────────────────────────────────────────────────
     (async () => {
