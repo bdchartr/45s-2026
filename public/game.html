@@ -40,6 +40,16 @@
       --shadow-deep:0 24px 60px rgba(50,30,0,0.45);
       --table-card-width: 62px;
       --table-card-height: 86px;
+      /* Fly-card size (face-down deal/kitty card — intentionally smaller than table cards) */
+      --fly-card-width: 42px;
+      --fly-card-height: 60px;
+      /* Z-index scale — keep in ascending order; never use literals outside this block */
+      --z-felt:    0;
+      --z-cards:   10;
+      --z-overlay: 100;
+      --z-flight:  200;
+      --z-modal:   300;
+      --z-toast:   400;
     }
 
     * { box-sizing: border-box; }
@@ -181,7 +191,7 @@
         repeating-linear-gradient(45deg, transparent 0 3px, rgba(0,0,0,.07) 3px 4px),
         repeating-linear-gradient(-45deg, transparent 0 3px, rgba(255,255,255,.02) 3px 4px);
       pointer-events: none;
-      z-index: 0;
+      z-index: var(--z-felt);
     }
 
     /* ── Player Zones ── */
@@ -195,7 +205,7 @@
       padding: 10px 10px 16px;
       box-shadow: 0 6px 18px rgba(0,0,0,0.28);
       overflow: visible;
-      z-index: 3;
+      z-index: calc(var(--z-felt) + 3);
     }
 
     .player-zone.turn {
@@ -232,7 +242,7 @@
       letter-spacing: 0.5px;
       white-space: nowrap;
       pointer-events: none;
-      z-index: 8;
+      z-index: calc(var(--z-cards) - 2);
       box-shadow: 0 3px 0 var(--wood2), 0 3px 14px rgba(196,122,30,0.5);
       animation: tiPulse 1s ease-in-out infinite alternate;
     }
@@ -288,7 +298,7 @@
     .boa {
       position: absolute;
       inset: 0;
-      z-index: 20;
+      z-index: var(--z-overlay);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -377,7 +387,7 @@
     .hand-result {
       position: absolute;
       inset: 0;
-      z-index: 21;
+      z-index: var(--z-modal);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -555,7 +565,7 @@
       max-width: 100%;
       padding: 0 20px 8px;
       margin-top: -132px;
-      z-index: 10;
+      z-index: var(--z-cards);
       box-shadow: none;
       border-top: 0;
       background: transparent;
@@ -689,7 +699,7 @@
     .card-chip.playable:hover {
       transform: translateY(-10px) rotate(-2deg);
       box-shadow: 0 12px 22px rgba(0,0,0,0.24);
-      z-index: 10;
+      z-index: var(--z-cards);
     }
 
     .card-chip.selected {
@@ -697,7 +707,7 @@
       background: linear-gradient(170deg, #fdf5e8 0%, #f5e4c0 100%);
       transform: translateY(-12px);
       box-shadow: 0 10px 20px rgba(196,122,30,0.32);
-      z-index: 10;
+      z-index: var(--z-cards);
     }
 
     /* ── Info Bar ── */
@@ -753,11 +763,11 @@
       border: 1px solid rgba(255,255,255,0.14);
       border-radius: 20px;
       background: rgba(0,0,0,0.1);
-      z-index: 1;
+      z-index: calc(var(--z-felt) + 1);
     }
 
     .center {
-      z-index: 5;
+      z-index: calc(var(--z-felt) + 5);
     }
 
     .center-label {
@@ -814,7 +824,7 @@
     .fly-card {
       position: fixed;
       pointer-events: none;
-      z-index: 999;
+      z-index: var(--z-flight);
       will-change: transform;
       box-shadow: 0 12px 32px rgba(0,0,0,0.45);
     }
@@ -822,7 +832,7 @@
     .trick-collect-card {
       position: absolute;
       pointer-events: none;
-      z-index: 6;
+      z-index: calc(var(--z-felt) + 6);
       will-change: transform, opacity;
       transition: transform 900ms ease-in-out, opacity 900ms ease;
     }
@@ -831,9 +841,9 @@
     .fly-deal-card {
       position: fixed;
       pointer-events: none;
-      z-index: 997;
-      width: 42px;
-      height: 60px;
+      z-index: var(--z-flight);
+      width: var(--fly-card-width);
+      height: var(--fly-card-height);
       border-radius: 4px;
       background:
         linear-gradient(90deg, transparent 0 9px, rgba(0,0,0,.22) 9px 11px, transparent 11px 22px, rgba(255,255,255,.08) 22px 23px, transparent 23px),
@@ -859,6 +869,14 @@
 
     .trick-card-hidden {
       visibility: hidden;
+    }
+
+    /* Hides opponent hand cards while the deal animation is in flight.
+       Uses visibility so the .hand element still occupies its space (no layout jump),
+       and pointer-events are disabled. */
+    .deal-masked {
+      visibility: hidden;
+      opacity: 0;
     }
 
     /* ── Controls / Panel ── */
@@ -1289,6 +1307,25 @@
       const width = parseFloat(rootStyle.getPropertyValue('--table-card-width')) || 62;
       const height = parseFloat(rootStyle.getPropertyValue('--table-card-height')) || 86;
       return { width: width, height: height };
+    }
+
+    function getFlyCardMetrics() {
+      const rootStyle = window.getComputedStyle(document.documentElement);
+      const width = parseFloat(rootStyle.getPropertyValue('--fly-card-width')) || 42;
+      const height = parseFloat(rootStyle.getPropertyValue('--fly-card-height')) || 60;
+      return { width: width, height: height };
+    }
+
+    // Appends a read-only mini-hand row (.boa-hand) to a modal card element so
+    // the player can see their cards without dismissing the overlay. `trump` may
+    // be null (e.g. during bidding phase when trump hasn't been declared yet).
+    function appendViewerHandPreview(card, trump) {
+      if (!Array.isArray(app.viewerHand) || app.viewerHand.length === 0) return;
+      const previewRow = mk('div', 'boa-hand');
+      for (let i = 0; i < app.viewerHand.length; i++) {
+        previewRow.appendChild(cardChipEl(app.viewerHand[i], trump, []));
+      }
+      card.appendChild(previewRow);
     }
 
     function clearTrickAnimationTimers() {
@@ -1862,15 +1899,8 @@
         }
 
         card.appendChild(btns);
-        // Read-only mini-hand inside the modal so the user can see their cards
-        // without scrolling. Bidding has no trump yet, so highlights are off.
-        if (Array.isArray(app.viewerHand) && app.viewerHand.length > 0) {
-          const previewRow = mk('div', 'boa-hand');
-          for (let i = 0; i < app.viewerHand.length; i++) {
-            previewRow.appendChild(cardChipEl(app.viewerHand[i], null, []));
-          }
-          card.appendChild(previewRow);
-        }
+        // Read-only mini-hand — bidding has no trump yet, so highlights are off.
+        appendViewerHandPreview(card, null);
         overlay.appendChild(card);
 
       } else if (phase === 'declare_trump' && myTurn) {
@@ -1889,15 +1919,8 @@
           btns.appendChild(btn);
         });
         card.appendChild(btns);
-        // Read-only mini-hand inside the modal so the user sees their cards
-        // while picking trump.
-        if (Array.isArray(app.viewerHand) && app.viewerHand.length > 0) {
-          const previewRow = mk('div', 'boa-hand');
-          for (let i = 0; i < app.viewerHand.length; i++) {
-            previewRow.appendChild(cardChipEl(app.viewerHand[i], null, []));
-          }
-          card.appendChild(previewRow);
-        }
+        // Read-only mini-hand — trump is not yet declared, so pass null for highlights.
+        appendViewerHandPreview(card, null);
         overlay.appendChild(card);
 
       } else if (phase === 'discard_phase' && seated) {
@@ -2262,7 +2285,7 @@
       const handDiv = document.createElement('div');
       handDiv.className = 'hand';
       handDiv.id = 'hand-' + side;
-      if (dealMasked) handDiv.style.opacity = '0';
+      if (dealMasked) handDiv.classList.add('deal-masked');
       if (isViewer) {
         if (Array.isArray(app.viewerHand) && app.viewerHand.length > 0) {
           for (let i = 0; i < app.viewerHand.length; i++) {
@@ -2700,7 +2723,6 @@
         }
       }
 
-      // actionHint removed (was debug text)
     }
 
     function renderLog() {
@@ -2908,6 +2930,7 @@
       });
 
       const DEAL_STEP_MS = 333;
+      const dealFlyMetrics = getFlyCardMetrics();
 
       sequence.forEach(function (step, i) {
         setTimeout(function () {
@@ -2919,7 +2942,7 @@
           const dealerRect = dealerZone.getBoundingClientRect();
           const targetRect = targetEl.getBoundingClientRect();
 
-          const fw = 42, fh = 60;
+          const fw = dealFlyMetrics.width, fh = dealFlyMetrics.height;
           const startX = dealerRect.left + dealerRect.width / 2 - fw / 2;
           const startY = dealerRect.top + dealerRect.height / 2 - fh / 2;
           const endX = targetRect.left + targetRect.width / 2 - fw / 2;
@@ -2958,6 +2981,10 @@
           if (app.dealMaskedSides) app.dealMaskedSides.delete(side);
           const handEl = document.getElementById('hand-' + side);
           if (handEl) {
+            // Make it visible at opacity 0, then fade in
+            handEl.classList.remove('deal-masked');
+            handEl.style.opacity = '0';
+            void handEl.offsetWidth; // flush layout
             handEl.style.transition = 'opacity 0.38s ease';
             handEl.style.opacity = '1';
           }
@@ -3005,13 +3032,14 @@
       const targetRect  = targetZone.getBoundingClientRect();
 
       const STAGGER_MS = 160;
-      const fw = 42, fh = 60;
+      const kittyFlyMetrics = getFlyCardMetrics();
+      const fw = kittyFlyMetrics.width, fh = kittyFlyMetrics.height;
 
       for (let k = 0; k < 3; k++) {
         setTimeout(function () {
-          // Spread start positions slightly around center
-          const startX = centerRect.left + centerRect.width  / 2 - fw / 2 + (k - 1) * 16;
-          const startY = centerRect.top  + centerRect.height / 2 - fh / 2 + (k - 1) *  8;
+          // Spread start positions slightly around center; offsets are proportional to card size
+          const startX = centerRect.left + centerRect.width  / 2 - fw / 2 + (k - 1) * Math.round(fw * 0.38);
+          const startY = centerRect.top  + centerRect.height / 2 - fh / 2 + (k - 1) * Math.round(fh * 0.13);
           const endX   = targetRect.left + targetRect.width  / 2 - fw / 2 + (Math.random() * 20 - 10);
           const endY   = targetRect.top  + targetRect.height / 2 - fh / 2 + (Math.random() * 12 -  6);
           const dx = endX - startX;
