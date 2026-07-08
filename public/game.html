@@ -38,11 +38,38 @@
       --gold-bg:    #f5e9cc;
       --shadow:     0 10px 28px rgba(50,30,0,0.14);
       --shadow-deep:0 24px 60px rgba(50,30,0,0.45);
-      --table-card-width: 62px;
-      --table-card-height: 86px;
+
+      /* ── Card size system ──────────────────────────────────────────────
+         Every card size derives from a single --card-unit. At desktop the
+         three effective sizes are unchanged from before:
+           opponent chip  = 38 × 54   (1.00 × / 1.42 ×)
+           table card     = 62 × 86    (--table-card-*)
+           viewer chip    = 92 × 132   (2.42 × / 3.47 ×)
+           fly/deal card  = 42 × 60    (--fly-card-*)
+         Breakpoints scale the whole system by moving --card-unit only.
+         JS reads --table-card-* and --fly-card-* via getComputedStyle, so
+         those stay as first-class derived vars. */
+      --card-unit: 38px;                                   /* opponent chip width */
+      --card-w: var(--card-unit);
+      --card-h: calc(var(--card-unit) * 1.421);            /* 38 → 54 */
+      --viewer-card-w: calc(var(--card-unit) * 2.421);     /* 38 → 92 */
+      --viewer-card-h: calc(var(--card-unit) * 3.474);     /* 38 → 132 */
+      --table-card-width:  calc(var(--card-unit) * 1.632); /* 38 → 62 */
+      --table-card-height: calc(var(--card-unit) * 2.263); /* 38 → 86 */
       /* Fly-card size (face-down deal/kitty card — intentionally smaller than table cards) */
-      --fly-card-width: 42px;
-      --fly-card-height: 60px;
+      --fly-card-width:  calc(var(--card-unit) * 1.105);   /* 38 → 42 */
+      --fly-card-height: calc(var(--card-unit) * 1.579);   /* 38 → 60 */
+
+      /* ── Type scale ───────────────────────────────────────────────────
+         Replaces the ad-hoc 9px–56px font sizes. Card glyphs (rank/suit)
+         scale with --card-unit; UI text uses the fixed --fs-* steps. */
+      --fs-xs:  10px;   /* meta / mono chip labels (was 9–10px) */
+      --fs-sm:  12px;   /* secondary text, pill values */
+      --fs-md:  14px;   /* body / buttons */
+      --fs-lg:  17px;   /* panel + phase headings */
+      --fs-xl:  22px;   /* modal titles */
+      --fs-suit: calc(var(--card-unit) * 0.526); /* opponent chip suit glyph (38 → 20) */
+
       /* Z-index scale — keep in ascending order; never use literals outside this block */
       --z-felt:    0;
       --z-cards:   10;
@@ -167,7 +194,15 @@
     button.warn:hover:not(:disabled) { background: var(--accentD); }
     button:disabled { opacity: 0.45; cursor: not-allowed; transform: none !important; }
 
-    /* ── Board / Felt ── */
+    /* ── Board / Felt ──
+       The board is a 3×3 CSS grid. The felt oval (radial gradient + rounded
+       border) is the board's own background; the grid places the four player
+       zones and the center trick area into named areas. `overflow: visible`
+       lets the big south-hand cards sit over the oval's lower curve without
+       being clipped (border-radius still rounds the felt background itself).
+       No zone uses absolute positioning any more — only transient flight/
+       collect cards (position: fixed / absolute) and per-zone decorations
+       (dealer chip, turn indicator, bid badge) are absolutely placed. */
     .board {
       position: relative;
       background:
@@ -175,12 +210,23 @@
       min-height: clamp(420px, 54vh, 680px);
       border-radius: 200px;
       border: 5px solid var(--wood2);
-      overflow: hidden;
+      overflow: visible;
       box-shadow:
         inset 0 0 0 8px rgba(0,0,0,0.2),
         inset 0 0 0 10px rgba(255,255,255,0.04),
         0 20px 60px rgba(0,0,0,0.55);
       margin: 0 16px;
+      display: grid;
+      grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(0, auto);
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        ".     north   .   "
+        "west  center  east"
+        "south south   south";
+      gap: 8px;
+      padding: 12px;
+      align-items: center;
+      justify-items: center;
     }
 
     .felt-pattern {
@@ -194,9 +240,12 @@
       z-index: var(--z-felt);
     }
 
-    /* ── Player Zones ── */
+    /* ── Player Zones ──
+       Grid items now. `position: relative` keeps the dealer chip / turn
+       indicator / bid badge anchored to the zone. Each zone is assigned to
+       its grid-area below. */
     .player-zone {
-      position: absolute;
+      position: relative;
       width: clamp(190px, 22vw, 242px);
       max-width: min(44vw, 242px);
       background: var(--cream);
@@ -208,6 +257,18 @@
       z-index: calc(var(--z-felt) + 3);
     }
 
+    .zone-north  { grid-area: north; }
+    .zone-west   { grid-area: west; }
+    .zone-east   { grid-area: east; }
+    .zone-south  { grid-area: south; }
+
+    /* ── Turn treatment (single pulse) ──
+       Previously the active seat pulsed twice: a gold zone glow (pz-pulse)
+       AND a brightness pulse on the indicator pill (tiPulse). Consolidated
+       to ONE animation: the gold zone glow. The turn-indicator pill is now
+       a static gold-maple tag that hangs off the zone's table-facing edge —
+       it labels the current action ("Play", "Bid", …) without competing for
+       attention. The `.turn` gold ring is the single "it's this seat" cue. */
     .player-zone.turn {
       border-color: var(--gold);
       animation: pz-pulse 1.6s ease-in-out infinite;
@@ -226,8 +287,13 @@
           0 6px 18px rgba(0,0,0,0.28);
       }
     }
+    @media (prefers-reduced-motion: reduce) {
+      .player-zone.turn { animation: none; box-shadow:
+        0 0 0 3px rgba(196,148,52,0.85), 0 0 24px rgba(196,148,52,0.45),
+        0 6px 18px rgba(0,0,0,0.28); }
+    }
 
-    /* ── Turn indicator pill ── hangs off the table-facing edge */
+    /* ── Turn indicator pill ── static tag hanging off the table-facing edge */
     .turn-indicator {
       position: absolute;
       display: flex;
@@ -238,13 +304,12 @@
       color: var(--cream);
       font-family: 'DM Serif Display', Georgia, serif;
       font-weight: 400;
-      font-size: 13px;
+      font-size: var(--fs-sm);
       letter-spacing: 0.5px;
       white-space: nowrap;
       pointer-events: none;
       z-index: calc(var(--z-cards) - 2);
       box-shadow: 0 3px 0 var(--wood2), 0 3px 14px rgba(196,122,30,0.5);
-      animation: tiPulse 1s ease-in-out infinite alternate;
     }
 
     /* North zone — indicator hangs off bottom (facing table) */
@@ -287,11 +352,6 @@
       border-radius: 999px 0 0 999px;
       writing-mode: vertical-lr;
       gap: 4px;
-    }
-
-    @keyframes tiPulse {
-      from { box-shadow: 0 3px 0 var(--wood2), 0 2px 8px rgba(196,122,30,0.4);  filter: brightness(0.95); }
-      to   { box-shadow: 0 3px 0 var(--wood2), 0 4px 22px rgba(196,122,30,0.75); filter: brightness(1.08); }
     }
 
     /* ── Board Action Overlay ── */
@@ -477,7 +537,7 @@
       background: rgba(232, 220, 196, 0.18);
       border: 1px solid var(--birch);
       font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
+      font-size: var(--fs-xs);
       letter-spacing: 0.6px;
       color: var(--cream);
       text-transform: uppercase;
@@ -487,7 +547,7 @@
       border-color: var(--birch);
       color: var(--ink);
     }
-    .tricks-pill .tn { font-weight: 700; font-size: 12px; letter-spacing: 0.4px; }
+    .tricks-pill .tn { font-weight: 700; font-size: var(--fs-sm); letter-spacing: 0.4px; }
     .hr-auto {
       font-family: 'JetBrains Mono', monospace;
       font-size: 11px;
@@ -507,7 +567,7 @@
       font-weight: 400;
       margin-bottom: 4px;
     }
-    .sp-turn { font-size: 13px; color: var(--muted); }
+    .sp-turn { font-size: var(--fs-sm); color: var(--muted); }
     .sp-turn.your-turn { color: var(--good); font-weight: 600; }
 
     .player-zone.dealer::after {
@@ -516,7 +576,7 @@
       top: -14px;
       right: 12px;
       font-family: 'JetBrains Mono', monospace;
-      font-size: 10px;
+      font-size: var(--fs-xs);
       font-weight: 400;
       letter-spacing: 2px;
       background: var(--maple);
@@ -524,11 +584,8 @@
       border-radius: 0;
       padding: 4px 10px;
       box-shadow: 0 3px 0 var(--wood2);
+      z-index: var(--z-cards);
     }
-
-    .zone-north { top: 12px; left: 50%; transform: translateX(-50%); }
-    .zone-west { left: 12px; top: 50%; transform: translateY(-50%); }
-    .zone-east { right: 12px; top: 50%; transform: translateY(-50%); }
 
     /* Opponent zones: thinner, overlapping card fan */
     .zone-north, .zone-west, .zone-east {
@@ -546,25 +603,21 @@
     .zone-north .hand .card-chip + .card-chip,
     .zone-west .hand .card-chip + .card-chip,
     .zone-east .hand .card-chip + .card-chip {
-      margin-left: -14px;
+      /* Overlap derives from card width, so a smaller --card-unit at phone
+         widths tightens the fan automatically. ~37% of card width. */
+      margin-left: calc(var(--card-unit) * -0.368);
     }
 
-    /* South zone: full-width tray that overlaps the bottom of the felt so
-       the viewer's cards visually sit on the table without the user having
-       to scroll past it. The hand renders first (it lands on the felt
-       thanks to the negative margin-top) followed by a horizontal status
-       strip that mirrors the top info bar. z-index keeps the whole zone
-       above the .center stacking layer so the cards aren't masked by the
-       translucent center underlay or the kitty display. */
+    /* South zone: the bottom grid row (grid-area: south, spanning all three
+       columns). It holds the viewer's large hand and a status strip that
+       mirrors the top info bar. It sits in its own grid track — no negative
+       margin overlap hack. The cards render on the lower felt (the board's
+       overflow: visible lets them extend over the oval's bottom curve).
+       z-index keeps the hand above the center underlay / kitty layer. */
     .zone-south {
-      position: relative;
-      left: auto;
-      bottom: auto;
-      transform: none;
       width: 100%;
       max-width: 100%;
       padding: 0 20px 8px;
-      margin-top: -132px;
       z-index: var(--z-cards);
       box-shadow: none;
       border-top: 0;
@@ -585,7 +638,7 @@
       background: var(--paper2);
       border: 1px solid var(--border);
       box-shadow: var(--shadow);
-      font-size: 13px;
+      font-size: var(--fs-sm);
     }
     /* Bid badge appears here as a normal chip rather than its absolute
        hanging-tag form. */
@@ -593,7 +646,7 @@
       position: static;
       bottom: auto;
       left: auto;
-      font-size: 11px;
+      font-size: var(--fs-sm);
       padding: 4px 12px;
       letter-spacing: 0.5px;
     }
@@ -606,11 +659,11 @@
     .player-name {
       font-family: 'DM Serif Display', Georgia, serif;
       font-weight: 400;
-      font-size: 14px;
+      font-size: var(--fs-md);
     }
     .player-meta {
       font-family: 'JetBrains Mono', monospace;
-      font-size: 9px;
+      font-size: var(--fs-xs);
       color: var(--muted);
       letter-spacing: 1px;
       text-transform: uppercase;
@@ -618,7 +671,7 @@
 
     .hand {
       margin-top: 8px;
-      min-height: 52px;
+      min-height: calc(var(--card-h) - 2px);
       display: flex;
       gap: 5px;
       flex-wrap: wrap;
@@ -628,8 +681,8 @@
     /* ── Card Chips (mini playing cards) ── */
     .card-chip {
       position: relative;
-      width: 38px;
-      height: 54px;
+      width: var(--card-w);
+      height: var(--card-h);
       border-radius: 4px;
       border: 1px solid #d6cdb4;
       background: #fbfaf4;
@@ -647,19 +700,21 @@
       position: absolute;
       top: 3px;
       left: 4px;
-      font-size: 10px;
+      font-size: calc(var(--card-unit) * 0.263); /* 38 → 10 */
       font-weight: 600;
       line-height: 1;
     }
 
     .card-chip .c-suit {
-      font-size: 20px;
+      font-size: var(--fs-suit);
       line-height: 1;
     }
 
+    /* Viewer's own hand — the large, comfortably tappable cards. Sized from
+       --card-unit like the rest so one token scales the whole board. */
     .zone-south .card-chip {
-      width: 92px;
-      height: 132px;
+      width: var(--viewer-card-w);
+      height: var(--viewer-card-h);
       border-radius: 6px;
       box-shadow: 0 2px 8px rgba(0,0,0,.18), 0 4px 14px rgba(0,0,0,.10);
     }
@@ -667,11 +722,11 @@
     .zone-south .card-chip .c-rank {
       top: 7px;
       left: 9px;
-      font-size: 22px;
+      font-size: calc(var(--card-unit) * 0.579); /* 38 → 22 */
     }
 
     .zone-south .card-chip .c-suit {
-      font-size: 52px;
+      font-size: calc(var(--card-unit) * 1.368); /* 38 → 52 */
     }
 
     .card-chip.back {
@@ -745,17 +800,22 @@
     .info-pill.trump-pill { border-color: var(--gold); background: var(--gold-bg); color: var(--gold); }
     .info-pill.set-warn  { border-color: var(--bad); background: #fdf2f2; color: var(--bad); }
 
-    /* ── Center Area ── */
+    /* ── Center Area ──
+       Both the decorative underlay and the live trick area occupy the same
+       center grid cell (grid-area: center) and are sized by that track — no
+       more min(360px, calc(100% - 420px)) magic. `.center` is position:
+       relative so the absolutely-placed .table-card children (and the JS's
+       getBoundingClientRect math) anchor to it. The center track has a
+       minimum size so there is always room for four table cards; it grows
+       with the 1fr middle column/row. */
     .center-underlay,
     .center {
-      position: absolute;
-      top: 50%;
-      left: 50%;
-      width: min(360px, calc(100% - 420px));
-      max-width: 78vw;
-      height: min(300px, calc(100% - 140px));
-      max-height: 60vh;
-      transform: translate(-50%, -50%);
+      grid-area: center;
+      place-self: stretch;
+      width: 100%;
+      height: 100%;
+      min-width: calc(var(--table-card-width) * 3.6);
+      min-height: calc(var(--table-card-height) * 2.6);
       pointer-events: none;
     }
 
@@ -767,6 +827,7 @@
     }
 
     .center {
+      position: relative;
       z-index: calc(var(--z-felt) + 5);
     }
 
@@ -777,7 +838,7 @@
       transform: translate(-50%, -50%);
       text-align: center;
       color: rgba(255,255,255,0.65);
-      font-size: 12px;
+      font-size: var(--fs-sm);
       font-family: 'Work Sans', system-ui, sans-serif;
       letter-spacing: 0.06em;
       pointer-events: none;
@@ -803,13 +864,13 @@
       position: absolute;
       top: 5px;
       left: 7px;
-      font-size: 13px;
+      font-size: calc(var(--table-card-width) * 0.21); /* 62 → 13 */
       font-weight: 600;
       line-height: 1;
     }
 
     .table-card .c-suit {
-      font-size: 32px;
+      font-size: calc(var(--table-card-width) * 0.516); /* 62 → 32 */
       line-height: 1;
     }
 
@@ -1023,7 +1084,7 @@
     }
     .kitty-label {
       font-family: 'JetBrains Mono', monospace;
-      font-size: 9px;
+      font-size: var(--fs-xs);
       letter-spacing: 2px;
       text-transform: uppercase;
       color: rgba(251,246,234,0.65);
@@ -1079,75 +1140,78 @@
       animation: card-shake 400ms ease-in-out both;
     }
 
+    /* ══════════════════════════════════════════════════════════════════
+       BREAKPOINTS
+       Board scaling is driven almost entirely by one token, --card-unit,
+       plus a couple of grid-shape tweaks. Card sizes, glyph sizes, hand
+       min-heights and opponent fan overlap all derive from --card-unit
+       (see :root), so each breakpoint mostly just retunes that one value.
+
+         Desktop (default, ≥1101px)  --card-unit: 38px   full-width layout
+         LAPTOP  (≤1100px)           stack topbar/controls; slightly taller
+                                     board; --card-unit unchanged.
+         TABLET  (≤900px)            --card-unit: 34px; narrower side zones.
+         PHONE   (≤640px)            --card-unit: 30px; single-column chrome,
+                                     opponent zones compress, viewer hand
+                                     stays large & tappable (derived viewer
+                                     card ≈ 73×104 at this unit).
+         PHONE-SM (≤430px)           --card-unit: 26px; tightest side zones,
+                                     viewer card ≈ 63×90 — still comfortable
+                                     to tap at 375px portrait.
+       ══════════════════════════════════════════════════════════════════ */
+
+    /* LAPTOP — the page chrome stops fitting two-up; the felt gets a touch
+       more height so the (now grid-placed) south hand has breathing room. */
     @media (max-width: 1100px) {
       .topbar { grid-template-columns: 1fr; }
       .top-actions { justify-content: flex-start; }
       .controls { grid-template-columns: 1fr; }
       .board { min-height: clamp(500px, 68vh, 720px); }
-      .center-underlay,
-      .center { width: min(340px, calc(100% - 380px)); }
     }
 
+    /* TABLET — side zones must narrow so the center track keeps enough room
+       for four table cards. One --card-unit step does most of the work. */
     @media (max-width: 900px) {
-      .zone-north, .zone-west, .zone-east { width: min(140px, 38vw); padding: 7px 7px 11px; }
-      .center-underlay,
-      .center {
-        width: min(300px, calc(100% - 340px));
-        height: min(270px, calc(100% - 130px));
+      :root { --card-unit: 34px; }
+      .zone-north, .zone-west, .zone-east {
+        width: clamp(112px, 34vw, 140px);
+        padding: 7px 7px 11px;
       }
-      .board { min-height: clamp(480px, 66vh, 660px); }
+      .board { min-height: clamp(480px, 66vh, 660px); gap: 6px; padding: 10px; }
     }
 
+    /* PHONE — everything single-column; opponent zones compress (their fans
+       overlap tighter, driven by the smaller --card-unit); the viewer hand
+       stays prominent. Reduce board padding so the felt uses the full width. */
     @media (max-width: 640px) {
-      :root {
-        --table-card-width: 52px;
-        --table-card-height: 72px;
-      }
+      :root { --card-unit: 30px; }
       body { padding: 8px; }
-      /* Opponent zones: tiny on mobile */
+      .board { margin: 0 6px; padding: 8px; gap: 5px; border-radius: 120px; }
       .zone-north, .zone-west, .zone-east {
-        width: min(118px, 32vw);
-        max-width: 32vw;
+        width: clamp(96px, 30vw, 120px);
+        max-width: 34vw;
         padding: 6px 6px 10px;
       }
-      .zone-north .hand .card-chip + .card-chip,
-      .zone-west .hand .card-chip + .card-chip,
-      .zone-east .hand .card-chip + .card-chip {
-        margin-left: -18px;
-      }
-      /* South zone stays full-width, cards scale down but remain prominent.
-         Match the negative margin to the smaller card height so the
-         overlap stays a clean "cards on the felt" effect. */
-      .zone-south { padding: 6px 12px 10px; margin-top: -86px; }
-      .zone-south .card-chip { width: 60px; height: 86px; border-radius: 5px; }
-      .zone-south .card-chip .c-rank { top: 5px; left: 6px; font-size: 14px; }
-      .zone-south .card-chip .c-suit { font-size: 34px; }
-      .player-name { font-size: 13px; }
-      .player-meta { font-size: 10px; }
-      .hand { min-height: 42px; }
-      .card-chip { width: 30px; height: 44px; }
-      .card-chip .c-rank { font-size: 9px; }
-      .card-chip .c-suit { font-size: 16px; }
-      .table-card .c-rank { font-size: 11px; }
-      .table-card .c-suit { font-size: 24px; }
+      .zone-south { padding: 4px 10px 8px; }
+      .player-name { font-size: var(--fs-sm); }
       .flow-row { grid-template-columns: 1fr; gap: 2px; }
       .info-bar { gap: 6px; padding: 8px 12px; }
     }
 
-    @media (max-width: 420px) {
+    /* PHONE-SM — 375–430px portrait. Tightest side zones; the viewer hand is
+       still the largest, most tappable element on the board. The center
+       track floor is relaxed so three columns fit 375px without overflow. */
+    @media (max-width: 430px) {
+      :root { --card-unit: 26px; }
+      .board { border-radius: 90px; }
       .zone-north, .zone-west, .zone-east {
-        width: min(104px, 28vw);
-        max-width: 28vw;
+        width: clamp(78px, 24vw, 100px);
+        max-width: 26vw;
         padding: 5px 5px 8px;
       }
-      .zone-south { margin-top: -74px; }
-      .zone-south .card-chip { width: 52px; height: 74px; }
-      .zone-south .card-chip .c-rank { font-size: 12px; top: 4px; left: 5px; }
-      .zone-south .card-chip .c-suit { font-size: 28px; }
-      .zone-north .hand .card-chip + .card-chip,
-      .zone-west .hand .card-chip + .card-chip,
-      .zone-east .hand .card-chip + .card-chip {
-        margin-left: -20px;
+      .center-underlay,
+      .center {
+        min-width: calc(var(--table-card-width) * 2.8);
       }
     }
   </style>
@@ -1181,6 +1245,8 @@
         <div class="center-label" id="centerLabel">Waiting for trick play</div>
       </section>
 
+      <article class="player-zone zone-south" id="zone-south"></article>
+
       <div class="boa" id="boardActionOverlay" style="display:none"></div>
       <div id="handResult" class="hand-result" style="display:none">
         <div class="hand-result-inner">
@@ -1197,8 +1263,6 @@
         </div>
       </div>
     </section>
-
-    <article class="player-zone zone-south" id="zone-south"></article>
 
     <section class="controls">
       <article class="panel">
@@ -1424,18 +1488,37 @@
       el.appendChild(mk('span', 'c-suit', SUIT_SYM[suitOf(code)] || suitOf(code)));
     }
 
+    // The card-size CSS vars are now calc() expressions derived from
+    // --card-unit (see :root). getComputedStyle on the root returns the raw
+    // "calc(...)" string for custom properties, which parseFloat can't read,
+    // so resolve them to px by assigning the var to a real length property on
+    // an off-screen probe element and measuring the computed result. The probe
+    // is created once and reused; the value reflects the current breakpoint.
+    let _cssLenProbe = null;
+    function resolveCssLength(varExpr, fallback) {
+      if (!_cssLenProbe) {
+        _cssLenProbe = document.createElement('div');
+        _cssLenProbe.style.cssText =
+          'position:absolute;visibility:hidden;pointer-events:none;left:-9999px;top:0;';
+        document.body.appendChild(_cssLenProbe);
+      }
+      _cssLenProbe.style.width = varExpr;
+      const px = parseFloat(window.getComputedStyle(_cssLenProbe).width);
+      return Number.isFinite(px) && px > 0 ? px : fallback;
+    }
+
     function getTableCardMetrics() {
-      const rootStyle = window.getComputedStyle(document.documentElement);
-      const width = parseFloat(rootStyle.getPropertyValue('--table-card-width')) || 62;
-      const height = parseFloat(rootStyle.getPropertyValue('--table-card-height')) || 86;
-      return { width: width, height: height };
+      return {
+        width:  resolveCssLength('var(--table-card-width)', 62),
+        height: resolveCssLength('var(--table-card-height)', 86),
+      };
     }
 
     function getFlyCardMetrics() {
-      const rootStyle = window.getComputedStyle(document.documentElement);
-      const width = parseFloat(rootStyle.getPropertyValue('--fly-card-width')) || 42;
-      const height = parseFloat(rootStyle.getPropertyValue('--fly-card-height')) || 60;
-      return { width: width, height: height };
+      return {
+        width:  resolveCssLength('var(--fly-card-width)', 42),
+        height: resolveCssLength('var(--fly-card-height)', 60),
+      };
     }
 
     // Appends a read-only mini-hand row (.boa-hand) to a modal card element so
@@ -2146,7 +2229,7 @@
             const trumpEl = mk('div', 'boa-trump');
             trumpEl.appendChild(document.createTextNode('Trump: '));
             const sym = mk('span', null, SUIT_SYM[trump] + ' ' + SUIT_NAME[trump]);
-            sym.style.color = isRedSuit(trump) ? '#b91c1c' : '#1a1f25';
+            sym.style.color = isRedSuit(trump) ? 'var(--red-card)' : 'var(--ink)';
             sym.style.fontWeight = '600';
             trumpEl.appendChild(sym);
             card.appendChild(trumpEl);
@@ -2222,7 +2305,7 @@
       const trump = h.trump_suit || null;
       if (trump) {
         const sym = SUIT_SYM[trump] || trump;
-        const red = isRedSuit(trump) ? 'color:#b91c1c' : 'color:#1a1f25';
+        const red = isRedSuit(trump) ? 'color:var(--red-card)' : 'color:var(--ink)';
         const pill = mk('div', 'info-pill trump-pill');
         pill.appendChild(mk('span', 'label', 'Trump'));
         const symSpan = mk('span', null, sym);
