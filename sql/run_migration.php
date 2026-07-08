@@ -46,10 +46,15 @@ if ($sql === false) {
     exit(1);
 }
 
-// Split on semicolons to run each statement individually
+// Strip full-line comments first (they may contain semicolons), then split
+// on semicolons to run each statement individually.
+$sql = implode("\n", array_filter(
+    explode("\n", $sql),
+    static fn(string $line) => !preg_match('/^\s*--/', $line)
+));
 $statements = array_filter(
     array_map('trim', explode(';', $sql)),
-    static fn(string $s) => $s !== '' && !preg_match('/^--/', $s)
+    static fn(string $s) => $s !== ''
 );
 
 $ok = true;
