@@ -166,9 +166,12 @@ updated. Design and implement:
   (away)…" instead of silent stalling.
 - "Your turn" salience: prominent banner on your device + optional chime
   (persisted mute toggle) + document.title flash ("▶ Your turn — 45s").
-- Policy decision (owner input needed): after N minutes away on their turn,
-  do nothing (default), nudge others, or offer "let George take over" (swap
-  seat to AI for the rest of the hand). Implement behind a game setting.
+- Policy (decided 2026-07-07): **the game waits, patiently and indefinitely.**
+  No auto-play, no AI takeover, no forfeit timers — this is a family game and
+  players can phone each other and give them a hard time. The app's job is
+  salience only: optional chime + banner + title flash on your turn, a gentle
+  on-device reminder ("Still your turn") if a few minutes pass, and an "away"
+  badge on the seat so the table knows who to call.
 *Accept:* closing a tab shows "away" on other screens within ~30 s; an
 inattentive player's phone visibly/audibly signals their turn.
 
