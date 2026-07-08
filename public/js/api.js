@@ -84,7 +84,11 @@
       // message, fall back to code, then the legacy error field.
       var msg = (data && (data.message || data.code || data.error))
                 || ('http_' + res.status);
-      throw new Error(msg);
+      var err = new Error(msg);
+      // Attach the machine-readable code (if present) so callers can map it to
+      // a friendly string without having to parse the human message text.
+      if (data && data.code) err.serverCode = data.code;
+      throw err;
     }
     return data;
   }

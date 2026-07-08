@@ -1062,6 +1062,23 @@
       to   { opacity: 1; transform: translateY(0) rotate(0); }
     }
 
+    /* S4: rejected-card shake */
+    @keyframes card-shake {
+      0%   { transform: translateX(0); }
+      18%  { transform: translateX(-6px); }
+      36%  { transform: translateX(5px); }
+      54%  { transform: translateX(-4px); }
+      72%  { transform: translateX(3px); }
+      90%  { transform: translateX(-2px); }
+      100% { transform: translateX(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      @keyframes card-shake { 0%, 100% { transform: none; } }
+    }
+    .card-shake {
+      animation: card-shake 400ms ease-in-out both;
+    }
+
     @media (max-width: 1100px) {
       .topbar { grid-template-columns: 1fr; }
       .top-actions { justify-content: flex-start; }
@@ -1219,6 +1236,7 @@
       pollingId: null,
       actionInProgress: false,
       pollFailCount: 0,
+      joinAttempted: false,     // S5: true after auto-join attempt (prevents retry loops)
       renderedTrickCards: { north: null, south: null, west: null, east: null },
       trickAnimation: null,
       trickAnimationTimers: [],
@@ -1239,6 +1257,97 @@
     const SUIT_SYM  = { C: '♣', D: '♦', H: '♥', S: '♠' };
     const SUIT_NAME = { C: 'Clubs', D: 'Diamonds', H: 'Hearts', S: 'Spades' };
     const TRICK_WINNER_EVENT_TYPES = ['trick_won', 'trick_resolved', 'trick_completed'];
+
+    // -------------------------------------------------------------------------
+    // S4: Friendly illegal-move error messages
+    // -------------------------------------------------------------------------
+
+    /**
+     * Return the name of the suit currently led in this trick, if one has been
+     * played.  Looks at card_played events that arrived after the last
+     * trick_play_started event.  Returns e.g. "Hearts" or null.
+     */
+    function getLedSuitName() {
+      const events = app.events || [];
+      // Walk backwards to find the most recent trick_play_started
+      let startIdx = -1;
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].event_type === 'trick_play_started') { startIdx = i; break; }
+      }
+      // First card_played after that is the lead card
+      for (let i = startIdx + 1; i < events.length; i++) {
+        if (events[i].event_type === 'card_played') {
+          const code = String(events[i].payload && events[i].payload.card ? events[i].payload.card : '');
+          const suit = code ? code.slice(-1).toUpperCase() : '';
+          return SUIT_NAME[suit] || null;
+        }
+      }
+      return null;
+    }
+
+    const FRIENDLY_ERRORS = {
+      // Turn / seat
+      not_your_turn:        'It\'s not your turn yet — wait for the other players.',
+      seat_ownership_required: 'That\'s not your seat at this table.',
+      // Phase
+      wrong_phase:          'That move isn\'t allowed right now — the game isn\'t in the right phase.',
+      // Bidding
+      invalid_bid:          'That\'s not a valid bid — try 15, 20, 25, 30, or pass.',
+      bid_too_low:          function () {
+        const high = app.currentHighBid || '?';
+        return 'Your bid has to be higher than ' + high + ' to take the lead — or you can pass.';
+      },
+      invalid_action:       'That action isn\'t allowed right now.',
+      // Trump
+      invalid_trump:        'Pick Clubs ♣, Diamonds ♦, Hearts ♥, or Spades ♠ as trump.',
+      // Play card
+      trump_not_broken:     'You can\'t lead trump yet — trump hasn\'t been played on a non-trump trick.',
+      illegal_move:         function () {
+        const led = getLedSuitName();
+        return led
+          ? 'You have to follow ' + led + ' — play a ' + led + ' card or trump.'
+          : 'You have to follow the led suit this trick.';
+      },
+      card_not_in_hand:     'That card isn\'t in your hand.',
+      invalid_card:         'That doesn\'t look like a valid card.',
+      // Discard
+      cannot_discard_trump: 'You can\'t discard trump when you still have enough non-trump cards — discard a different card.',
+      already_discarded:    'You\'ve already discarded your cards this hand.',
+      too_many_discards:    'You can only replace up to 3 cards in a 6-player game.',
+      wrong_discard_count:  'The number of cards you\'re discarding doesn\'t add up — try again.',
+      // System
+      no_hand:              'Something went wrong — no active hand found. Try refreshing.',
+      no_trick:             'Something went wrong — no active trick found. Try refreshing.',
+      deck_empty:           'The deck ran out of cards. Try refreshing.',
+      game_not_found:       'This game wasn\'t found. It may have been deleted.',
+      unsupported_action:   'That action isn\'t supported.',
+    };
+
+    /**
+     * Convert a server rejection into a friendly string.
+     * err.message will be the server's `message` field (preferred), `code`, or
+     * the legacy `error` field — in that order (see api.js).
+     *
+     * Strategy:
+     *   1. If err carries a `code` property, look it up in FRIENDLY_ERRORS.
+     *   2. Otherwise try to match err.message (which may itself be a code string).
+     *   3. Fall back to the raw err.message.
+     *   4. Ultimate fallback: generic sentence.
+     */
+    function friendlyError(err) {
+      // api.js throws Error(msg) where msg = data.message || data.code || data.error.
+      // For our game action endpoints data.message is the human text and data.code is
+      // the snake_case key.  We stash the code on the error in the action functions
+      // so we can look it up here.
+      const code = err && err.serverCode ? err.serverCode : (err && err.message ? err.message : '');
+      const entry = FRIENDLY_ERRORS[code];
+      if (entry) {
+        return typeof entry === 'function' ? entry() : entry;
+      }
+      // If err.message is a human sentence (has spaces), prefer it over nothing.
+      if (err && err.message && /\s/.test(err.message)) return err.message;
+      return 'That move isn\'t allowed right now.';
+    }
     const TRICK_CARD_SETTLE_MS = 600;
     // Hold the winning card glow long enough for a person (not just a developer)
     // to register who took the trick before the cards sweep away.
@@ -2787,7 +2896,9 @@
         window.APP_USER_ID    = me.user_id || null;
 
         if (!me.authenticated) {
-          const backTo = encodeURIComponent('/45/game.html?game_id=' + app.gameId);
+          // S5: preserve full URL (including join=1) so after login the user
+          // lands back on this exact game page and auto-join fires.
+          const backTo = encodeURIComponent(window.location.pathname + window.location.search);
           (function() {
             const statusEl = byId('actionStatus');
             statusEl.innerHTML = '';
@@ -2834,7 +2945,40 @@
         // Successful poll — reset failure counter and clear any reconnecting banner
         app.pollFailCount = 0;
         if (app.viewerSeat === null) {
-          status('You are signed in but not seated in this game.', 'error');
+          // S5: auto-join if ?join=1 is present and we haven't tried yet
+          const urlParams = new URLSearchParams(window.location.search);
+          if (urlParams.get('join') === '1' && !app.joinAttempted) {
+            app.joinAttempted = true;
+            try {
+              await api('/api/lobby/join_game', 'POST', {
+                game_id: app.gameId,
+                user_id: me.user_id,
+              }, true);
+              // Strip join=1 from URL so a manual refresh doesn't re-trigger
+              urlParams.delete('join');
+              const newSearch = urlParams.toString() ? '?' + urlParams.toString() : '';
+              history.replaceState(null, '', window.location.pathname + newSearch);
+              // Re-fetch state so viewerSeat is populated
+              await _refreshAllBody();
+              return;
+            } catch (joinErr) {
+              // Table full or other error
+              const rawMsg = joinErr && joinErr.message ? joinErr.message : '';
+              const isFull = rawMsg.toLowerCase().indexOf('no open human seat') !== -1
+                          || (joinErr && joinErr.serverCode === 'seat_full');
+              const msg = isFull
+                ? 'This table is full — there are no open seats left.'
+                : 'Couldn\'t join automatically: ' + (rawMsg || 'unknown error') + '. You can ask the host to add you.';
+              status(msg, 'error');
+              return;
+            }
+          }
+          // Already tried or no join=1 param
+          if (urlParams.get('join') === '1') {
+            status('This table is full — there are no open seats left.', 'error');
+          } else {
+            status('You are signed in but not seated in this game.', 'error');
+          }
         } else {
           status('');
         }
@@ -2872,7 +3016,7 @@
         status('Bid accepted: ' + (res.code || 'ok'), 'success');
         await refreshAll();
       } catch (err) {
-        status('Bid failed: ' + err.message, 'error');
+        status(friendlyError(err), 'error');
       } finally {
         app.actionInProgress = false;
       }
@@ -3194,12 +3338,21 @@
         // Failure path: the rejected card must NOT linger on the felt.
         // Remove the fly element regardless of whether its arc finished.
         if (flyEl && flyEl.parentNode) flyEl.parentNode.removeChild(flyEl);
-        // Restore card to the hand
+        // Restore card to the hand, then shake it so the player knows which
+        // card was rejected.
         if (!app.viewerHand.includes(code)) {
           app.viewerHand.push(code);
           renderPlayerZone('south');
         }
-        status(err.message || 'Play failed.', 'error');
+        // Apply shake to the restored chip
+        const restoredChip = document.querySelector('[data-card="' + code + '"]');
+        if (restoredChip) {
+          restoredChip.classList.add('card-shake');
+          restoredChip.addEventListener('animationend', function () {
+            restoredChip.classList.remove('card-shake');
+          }, { once: true });
+        }
+        status(friendlyError(err), 'error');
       } finally {
         app.actionInProgress = false;
       }
@@ -3240,7 +3393,7 @@
         status('Discard submitted.', 'success');
         await refreshAll();
       } catch (err) {
-        status('Discard failed: ' + err.message, 'error');
+        status(friendlyError(err), 'error');
       } finally {
         app.actionInProgress = false;
       }
@@ -3261,7 +3414,7 @@
         status(SUIT_NAME[trump] + ' is trump.', 'success');
         await refreshAll();
       } catch (err) {
-        status('Trump failed: ' + err.message, 'error');
+        status(friendlyError(err), 'error');
       } finally {
         app.actionInProgress = false;
       }

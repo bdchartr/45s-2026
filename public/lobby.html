@@ -2116,9 +2116,13 @@
         copyBtn.className = 'btn-copy-link';
         copyBtn.textContent = 'Copy invite link';
         copyBtn.onclick = () => {
-          navigator.clipboard.writeText(window.location.href).then(() => {
-            copyBtn.textContent = 'Copied!';
+          const inviteUrl = window.location.origin + state.basePath + '/game.html?game_id=' + encodeURIComponent(g.id) + '&join=1';
+          navigator.clipboard.writeText(inviteUrl).then(() => {
+            copyBtn.textContent = 'Link copied!';
             setTimeout(() => { copyBtn.textContent = 'Copy invite link'; }, 2000);
+          }).catch(() => {
+            // Fallback for browsers without clipboard API permission
+            copyBtn.textContent = 'Copy invite link';
           });
         };
         actions.appendChild(copyBtn);
