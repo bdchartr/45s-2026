@@ -407,6 +407,9 @@
     .boa {
       position: absolute;
       inset: 0;
+      /* Cover only the north + middle grid rows: the south hand row stays
+         bright and clickable (discard/play prompts ask you to tap cards). */
+      grid-area: 1 / 1 / 3 / 4;
       z-index: var(--z-overlay);
       display: flex;
       align-items: center;
