@@ -4,6 +4,13 @@
 // Defaults to migrate_add_hand_tables.sql when no file is given.
 // Reads server/config.php for DB credentials. Safe to run more than once.
 
+// CLI only — this runs DDL against the live DB and must never be reachable
+// from the web (also blocked by .htaccess, defense in depth).
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 $configPath = __DIR__ . '/../server/config.php';
 if (!file_exists($configPath)) {
     fwrite(STDERR, "ERROR: server/config.php not found.\n");

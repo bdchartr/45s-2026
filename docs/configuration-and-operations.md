@@ -74,7 +74,8 @@ ssh -p 2222 chartb@wkapp.com
 - Port: 3306
 - Database: `chartb_45s_gamestate`
 - Username: `chartb_45s_gamesvc`
-- Password: Q4mN8tR2pL6vK9sD5xJ3wH7c
+- Password: in `server/config.php` on the server only (never commit it —
+  this repo is public)
 - DSN: `mysql:host=127.0.0.1;port=3306;dbname=chartb_45s_gamestate;charset=utf8mb4`
 
 cPanel prefixes all DB objects with the account prefix (`chartb_`).
