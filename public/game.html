@@ -3486,6 +3486,14 @@
       return runSyncTick();
     }
 
+    // Clear the in-flight flag and immediately re-derive interactivity.
+    // Called on every action-settled path; without it the board stays
+    // inert until the next poll tick.
+    function actionSettled() {
+      app.actionInProgress = false;
+      renderBoard();
+    }
+
     async function submitBid(rawBid) {
       if (app.actionInProgress) return;
       if (!Number.isInteger(app.viewerSeat)) {
@@ -3507,7 +3515,7 @@
       } catch (err) {
         status(friendlyError(err), 'error');
       } finally {
-        app.actionInProgress = false;
+        actionSettled();
       }
     }
 
@@ -3865,23 +3873,22 @@
         // Failure path: the rejected card must NOT linger on the felt.
         // Remove the fly element regardless of whether its arc finished.
         retireFlyCard(pendingFly, true);
-        // Restore card to the hand, then shake it so the player knows which
-        // card was rejected.
-        if (!app.viewerHand.includes(code)) {
-          app.viewerHand.push(code);
-          renderPlayerZone('south');
-        }
-        // Apply shake to the restored chip
-        const restoredChip = document.querySelector('[data-card="' + code + '"]');
-        if (restoredChip) {
-          restoredChip.classList.add('card-shake');
-          restoredChip.addEventListener('animationend', function () {
-            restoredChip.classList.remove('card-shake');
+        // Restore card to the hand (no render yet — actionSettled() does it).
+        if (!app.viewerHand.includes(code)) app.viewerHand.push(code);
+        actionSettled();                       // re-render, hand now clickable
+        const chip = document.querySelector('[data-card="' + code + '"]');
+        if (chip) {
+          chip.classList.add('card-shake');
+          chip.addEventListener('animationend', function () {
+            chip.classList.remove('card-shake');
           }, { once: true });
         }
         status(friendlyError(err), 'error');
+        // Background reconcile — a rejection usually means our local state was
+        // stale; re-fetch truth after the shake animation has had time to play.
+        sequencer.setTimeout(function () { refreshAll(); }, 600);
       } finally {
-        app.actionInProgress = false;
+        actionSettled();                       // idempotent safety net
       }
     }
 
@@ -3919,7 +3926,7 @@
       } catch (err) {
         status(friendlyError(err), 'error');
       } finally {
-        app.actionInProgress = false;
+        actionSettled();
       }
     }
 
@@ -3940,7 +3947,7 @@
       } catch (err) {
         status(friendlyError(err), 'error');
       } finally {
-        app.actionInProgress = false;
+        actionSettled();
       }
     }
 
