@@ -206,7 +206,8 @@ Seeded admin:
 - username: `chartb`
 - role: `admin`
 - auth_provider: local
-- password: `16_Bubles`
+- password: set at seed time via `SEED_ADMIN_PASSWORD` env var (never commit
+  credentials to this repo — it is public, and the deploy tree is web-served)
 
 Recommended role assignment for testing:
 - test_north: owner

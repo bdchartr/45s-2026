@@ -9,6 +9,13 @@ DirectoryIndex index.php
   RewriteEngine On
   RewriteBase /45/
 
+  # Deny web access to source, docs, ops, and data files. Only public/
+  # assets, the HTML/JS rewrites below, and index.php API routes are
+  # reachable; everything else in the deploy tree is server-side only.
+  RewriteRule ^(app|docs|scripts|sql|server|tests|vendor|\.claude)(/|$) - [F,L]
+  RewriteRule ^(composer\.(json|lock)|phpunit\.xml)$ - [F,L]
+  RewriteRule \.(md|sql|lock|dist)$ - [F,L]
+
   # Serve HTML pages from public/ without changing the URL
   RewriteRule ^(game|lobby|admin|player)\.html$ public/$1.html [L]
 

@@ -368,7 +368,7 @@ final class RoutesIntegrationTest extends TestCase
         $app = $this->buildApp();
 
         $response = $app->handle($this->jsonRequest('POST', '/api/player/update_password', [
-            'current_password' => '16_Bubles',
+            'current_password' => 'test-fixture-pass-1',
             'new_password'     => 'newpass123',
         ]));
 
@@ -381,7 +381,7 @@ final class RoutesIntegrationTest extends TestCase
         $csrf = $this->seedCsrfToken(userId: 1);
 
         $response = $app->handle($this->csrfRequest('POST', '/api/player/update_password', [
-            'current_password' => '16_Bubles',
+            'current_password' => 'test-fixture-pass-1',
             'new_password'     => 'short',
         ], $csrf));
         $payload  = json_decode((string) $response->getBody(), true);
@@ -411,7 +411,7 @@ final class RoutesIntegrationTest extends TestCase
         $csrf = $this->seedCsrfToken(userId: 1);
 
         $response = $app->handle($this->csrfRequest('POST', '/api/player/update_password', [
-            'current_password' => '16_Bubles',
+            'current_password' => 'test-fixture-pass-1',
             'new_password'     => 'validnewpass',
         ], $csrf));
         $payload  = json_decode((string) $response->getBody(), true);
@@ -992,7 +992,7 @@ final class RoutesIntegrationTest extends TestCase
         $stmt->execute([
             'username' => 'chartb',
             'email' => 'chartb@45s.local',
-            'password_hash' => password_hash('16_Bubles', PASSWORD_DEFAULT),
+            'password_hash' => password_hash('test-fixture-pass-1', PASSWORD_DEFAULT),
             'role' => 'admin',
             'auth_provider' => 'local',
         ]);
