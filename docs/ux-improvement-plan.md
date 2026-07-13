@@ -185,6 +185,97 @@ write per ~5 s per seat; `listPlayers` additively returns `last_seen_at` +
 implements **no** auto-play, AI takeover, or forfeit timers — presence is
 informational only.
 
+## Round 2.5 — Post-rejection dead window (found in live smoke test 2026-07-09)
+
+### R2.5. Re-derive interactivity the moment an action settles [Sonnet]
+
+**Symptom.** After an illegal play is rejected ("You have to follow Hearts…"),
+the hand is unclickable for up to one poll tick (~2 s visible, ~10 s hidden
+tab). A player who immediately taps a legal card feels ignored. The same class
+of dead window affects the other three actions: `submitBid`, `declareTrump`,
+and `discardCards` hide the action overlay when the POST starts, and on
+rejection the buttons don't come back until the next tick.
+
+**Root cause (verified in code, `public/game.html` as of ee1f4d0).** All four
+action functions follow this shape:
+
+```js
+app.actionInProgress = true;      // deriveUiState → handMode/overlay inert
+renderPlayerZone('south');        // or renderBoardOverlay()
+try { ...POST + refreshAll()... }
+catch (err) {
+  // playCard only: restores card + renderPlayerZone('south')  ← re-renders
+  //   while actionInProgress is STILL true → rebuilt hand has NO click
+  //   listener (the listener is only attached when the hand is interactive)
+  status(friendlyError(err), 'error');
+} finally {
+  app.actionInProgress = false;   // ← flag cleared, but NOTHING re-renders
+}
+```
+
+Interactivity is (correctly) derived from `app.actionInProgress` at render
+time; the bug is that no render happens after the flag clears on the failure
+path. (On success `refreshAll()` re-renders, and it's no longer your turn, so
+the window is invisible there.)
+
+**Fix — keep the architecture, fix the ordering.** In `public/game.html`:
+
+1. Add one tiny helper next to the action functions:
+   ```js
+   // Clear the in-flight flag and immediately re-derive interactivity.
+   // Called on every action-settled path; without it the board stays
+   // inert until the next poll tick.
+   function actionSettled() {
+     app.actionInProgress = false;
+     renderBoard();
+   }
+   ```
+   (`renderBoard()` is safe to call at any time — it's what every poll tick
+   runs, and `deriveUiState` already accounts for `sequencer.isBusy()`.)
+2. In each of the four action functions, replace the body of
+   `finally { app.actionInProgress = false; }` with `finally { actionSettled(); }`.
+3. `playCard` catch-path ordering — the shake must be applied AFTER the final
+   render, or the rebuilt hand node loses it. Restructure the catch to only:
+   retire the fly card, restore `code` into `app.viewerHand` (no render), and
+   `status(friendlyError(err), 'error')`. Move the shake into the settled
+   path: after `finally` runs `actionSettled()`, look up the restored chip and
+   add `.card-shake` — simplest is to have `playCard`'s catch set a local
+   `let rejectedCard = code`, and after the try/catch/finally block (or at the
+   end of the catch, calling `actionSettled()` explicitly before the shake and
+   letting the `finally` call be a harmless no-op re-render… pick ONE and keep
+   it readable) apply the shake to `document.querySelector('[data-card=…]')`.
+   Preferred shape:
+   ```js
+   } catch (err) {
+     retireFlyCard(pendingFly, true);
+     if (!app.viewerHand.includes(code)) app.viewerHand.push(code);
+     actionSettled();                       // re-render, hand now clickable
+     const chip = document.querySelector('[data-card="' + code + '"]');
+     if (chip) { chip.classList.add('card-shake'); /* remove on animationend */ }
+     status(friendlyError(err), 'error');
+   } finally {
+     actionSettled();                       // idempotent safety net
+   }
+   ```
+4. Also fire a background reconcile on rejection — a rejection usually means
+   the local premise was stale (e.g. transient wrong turn seat). After the
+   shake has had time to play, request truth:
+   `sequencer.setTimeout(function () { refreshAll(); }, 600);` inside the
+   catch. Do NOT call `refreshAll()` synchronously there — a full re-render
+   inside ~400 ms would truncate the shake animation.
+5. Do NOT touch: the sequencer, `deriveUiState`'s inputs, the guard around
+   `refreshAll`, or the shared `js/api.js`.
+
+**Verify.**
+- `node --check` on the extracted inline script.
+- Grep: every `finally` in the four action functions calls `actionSettled()`;
+  no action function leaves a `renderPlayerZone`/`renderBoardOverlay` call
+  that runs while `actionInProgress` is true on the failure path (the initial
+  "hide while posting" render at the top of each function is correct and stays).
+- Live repro (after deploy): in a game, click an illegal card, then
+  IMMEDIATELY click a legal one — the legal card must fly on the first click.
+  A rejected bid must show its overlay buttons again without waiting ~2 s.
+
 ## Round 3 — Family-friendly polish (Sonnet, after O1/O2 land)
 
 ### S7. Misclick protection: tap-to-raise, tap-to-play [Sonnet]
