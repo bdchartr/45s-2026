@@ -33,26 +33,36 @@ Player profile endpoints:
 
 ## Deployment
 
-### Deploy command (from project root on dev machine)
+### How deploys work
 
-```bash
-./scripts/deploy.sh
-```
+Pushing to `main` on GitHub deploys. The **Deploy** GitHub Action
+(`.github/workflows/deploy.yml`) runs the PHPUnit suite and, if it passes,
+SSHes to the server, which then:
 
-This uploads all files via SFTP to `/home/chartb/public_html/45` on `wkapp.com:2222`, excluding `server/config.php`, `vendor/`, and `.git/`.
+1. pulls `main` into `~/repos/45s-2026` (`~/bin/deploy-45`)
+2. runs `scripts/server-deploy.sh` from the repo: `composer install --no-dev`,
+   copies the app into `~/public_html/45` (never deletes files, never touches
+   `server/config.php`), runs `sql/schema.sql` and every `sql/migrate_*.sql`
+   (all idempotent), purges the NGINX cache and checks `/45/health`.
 
-The `~/45/` directory on the server is symlinked to `public_html/45`.
+To redeploy without a new commit: Actions tab > Deploy > Run workflow, or
+`./scripts/deploy.sh` (runs `ssh wkapp '~/bin/deploy-45'`). Both deploy
+GitHub's `main`, not your local working tree.
+
+The GitHub secret `WKAPP_DEPLOY_KEY` is an SSH key that the server's
+`authorized_keys` locks to the single forced command `~/bin/deploy-45`.
 
 ### SSH access
 
 ```bash
-ssh -p 2222 chartb@wkapp.com
+ssh -p 2222 wkappc5@wkapp.com   # or the "wkapp" ssh alias
 ```
 
-### Pre-deploy checklist
+### Schema changes
 
-1. Run tests: `php vendor/bin/phpunit` — all tests must pass
-2. If schema changed: run the relevant migration on the server **before** deploying code (see below)
+Add new tables/columns to a `sql/migrate_*.sql` file using
+`CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`. The deploy runs
+every migration file each time, so it must be safe to re-run.
 
 ### Post-deploy checks
 
@@ -64,21 +74,21 @@ ssh -p 2222 chartb@wkapp.com
 
 ## Server Paths
 
-- App root (server): `/home/chartb/45` (symlinked to `public_html/45`)
-- Runtime config: `/home/chartb/45/server/config.php`
-- Schema file: `/home/chartb/45/sql/schema.sql`
+- Server account: `wkappc5` on wkapp.com (cPanel, SSH port 2222)
+- Git clone used for deploys: `/home/wkappc5/repos/45s-2026`
+- Web root: `/home/wkappc5/public_html/45`
+- Runtime config: `/home/wkappc5/public_html/45/server/config.php`
+  (created on first deploy from `~/secrets/45.env`)
 
 ## Database Configuration
 
-- Host: 127.0.0.1
-- Port: 3306
-- Database: `chartb_45s_gamestate`
-- Username: `chartb_45s_gamesvc`
-- Password: in `server/config.php` on the server only (never commit it —
-  this repo is public)
-- DSN: `mysql:host=127.0.0.1;port=3306;dbname=chartb_45s_gamestate;charset=utf8mb4`
+- Host: localhost
+- Database: `wkappc5_45`
+- Username: `wkappc5_45svc`
+- Password: in `~/secrets/45.env` and `server/config.php` on the server only
+  (never commit it — this repo is public)
 
-cPanel prefixes all DB objects with the account prefix (`chartb_`).
+cPanel prefixes all DB objects with the account prefix (`wkappc5_`).
 
 ## Current Schema Tables
 
@@ -197,7 +207,7 @@ Identity paths:
 ## Seed Test Users
 
 ```bash
-mysql -u chartb_45s_gamesvc -p chartb_45s_gamestate < scripts/seed_test_users.sql
+mysql -u wkappc5_45svc -p wkappc5_45 < scripts/seed_test_users.sql
 ```
 
 Seeded users:

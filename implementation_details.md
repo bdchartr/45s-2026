@@ -7,8 +7,8 @@ Last updated: 2026-04-20 (social auth update)
 - Build a production-ready PWA for the Chartrand/Newfoundland 45 ruleset.
 - Support multiplayer, AI seats, authentication, and debug mode.
 - Deploy on existing shared hosting (wkapp.com):
-  - SSH deploy via SFTP to `wkapp.com` on port `2222` using `scripts/deploy.sh`
-  - web root under `/home/chartb/public_html/45`
+  - deployed by GitHub Actions on push to `main` (SSH to `wkapp.com:2222`, server pulls and runs `scripts/server-deploy.sh`)
+  - web root under `/home/wkappc5/public_html/45`
   - PHP and MySQL available
 - Keep architecture simple enough for shared hosting limits.
 - Architectural guardrails are formalized in `docs/adr/ADR-0001-modular-boundaries-and-dependencies.md`.
@@ -188,7 +188,8 @@ Last updated: 2026-04-20 (social auth update)
     migrate_add_avatar.sql
     run_migration.php
   scripts/
-    deploy.sh        — SFTP deploy to wkapp.com:2222
+    deploy.sh        — manual redeploy (ssh wkapp ~/bin/deploy-45)
+    server-deploy.sh — server-side deploy steps (run by ~/bin/deploy-45)
     seed_test_users.sql
   tests/
     Application/     — GameRuntimeServiceTest
@@ -319,7 +320,7 @@ Interface: `MoveProviderInterface::choose(AIRequest): AIResponse`
 
 ## 10. Deployment
 
-Use `./scripts/deploy.sh` from the project root. It uploads all files via SFTP to `wkapp.com:2222` (excludes `.git/`, `vendor/`, `config.php`, `*.ps1`).
+Push to `main`: the Deploy GitHub Action runs the tests, then deploys to https://wkapp.com/45/. `./scripts/deploy.sh` redeploys `main` by hand.
 
 See `docs/configuration-and-operations.md` for full deploy procedure, migration steps, and post-deploy smoke checks.
 

@@ -1,0 +1,44 @@
+name: Deploy
+
+# Every push to main runs the tests, then deploys to https://wkapp.com/45/.
+# "Run workflow" on the Actions tab redeploys main by hand.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: pdo_sqlite, pdo_mysql
+          coverage: none
+      - run: composer install --no-interaction --no-progress
+      - run: vendor/bin/phpunit
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://wkapp.com/45/
+    steps:
+      - name: Deploy over SSH
+        env:
+          DEPLOY_KEY: ${{ secrets.WKAPP_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo '[wkapp.com]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIfuT2paj2acLjTllKxVy3zgcMVUTGtAU/QmfMljJyvm' > ~/.ssh/known_hosts
+          # The key is locked on the server to one forced command
+          # (~/bin/deploy-45), so no command is sent here.
+          ssh -i ~/.ssh/deploy_key -p 2222 -o BatchMode=yes wkappc5@wkapp.com

@@ -1,29 +1,11 @@
 #!/usr/bin/env bash
+# Deploy 45s to https://wkapp.com/45/ by hand.
+#
+# Normally you don't need this: pushing to main deploys through GitHub
+# Actions (.github/workflows/deploy.yml). This script runs the same thing
+# directly. It deploys what is on GitHub's main branch, not your working
+# tree, so push first.
+#
+# Needs an ssh alias "wkapp" (wkappc5@wkapp.com, port 2222).
 set -euo pipefail
-
-SERVER="wkapp.com"
-USER="chartb"
-PORT="2222"
-REMOTE_DIR="/home/chartb/public_html/45"
-
-cd "$(dirname "$0")/.."
-
-if [[ ! -f composer.json ]]; then
-  echo "ERROR: Run from the 45s project root." >&2
-  exit 1
-fi
-
-echo "Deploying to ${USER}@${SERVER}:${REMOTE_DIR} ..."
-
-rsync -az --checksum --delete \
-  -e "ssh -p ${PORT}" \
-  --exclude='.git/' \
-  --exclude='vendor/' \
-  --exclude='node_modules/' \
-  --exclude='server/config.php' \
-  --exclude='*.ps1' \
-  --exclude='.phpunit.cache/' \
-  . "${USER}@${SERVER}:${REMOTE_DIR}"
-
-echo "Deploy complete."
-echo "URL: https://wkapp.com/45/"
+ssh wkapp '~/bin/deploy-45'
