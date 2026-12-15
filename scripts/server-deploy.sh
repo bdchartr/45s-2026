@@ -68,7 +68,8 @@ done
 
 cpapi2 Nginx DMP action=purge current_user="$USER" >/dev/null 2>&1 || true
 
-status=$(curl -s -o /dev/null -w '%{http_code}' https://wkapp.com/45/health || true)
+# ModSecurity on this host answers 406 to curl's default user agent.
+status=$(curl -s -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0 45s-deploy-check' https://wkapp.com/45/health || true)
 echo "Health check: HTTP $status"
 [ "$status" = "200" ] || { echo "Health check failed" >&2; exit 1; }
 echo "Done: https://wkapp.com/45/"
