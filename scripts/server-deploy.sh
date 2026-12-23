@@ -55,6 +55,7 @@ rsync -rl --checksum --omit-dir-times --chmod=D755,F644 \
   --exclude='tests/' \
   --exclude='frontend/' \
   --exclude='docs/' \
+  --exclude='/moon-calendar/' \
   --exclude='server/config.php' \
   --exclude='*.ps1' \
   "$REPO/" "$DEST/"
@@ -72,4 +73,24 @@ cpapi2 Nginx DMP action=purge current_user="$USER" >/dev/null 2>&1 || true
 status=$(curl -s -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0 45s-deploy-check' https://wkapp.com/45/health || true)
 echo "Health check: HTTP $status"
 [ "$status" = "200" ] || { echo "Health check failed" >&2; exit 1; }
+
+# One time only: put the moon calendar at https://wkapp.com/moon-calendar/.
+# It is a separate static site, using this deploy because Brent's PC is away.
+# Runs after 45 is deployed and healthy, and touches only its own folder.
+MOON="$HOME/public_html/moon-calendar"
+if [ -e "$MOON" ] && ! grep -q '"moon-calendar-' "$MOON/sw.js" 2>/dev/null; then
+  echo "$MOON already exists and is not the moon calendar. Left alone." >&2
+  exit 1
+fi
+mkdir -p "$MOON"
+cp -R "$REPO/moon-calendar/." "$MOON/"
+chmod 755 "$MOON"
+find "$MOON" -type f -exec chmod 644 {} +
+for f in "" sw.js manifest.webmanifest icon-180.png fonts.css; do
+  echo "Moon calendar /$f"
+  curl -sf -o /dev/null -D - -A 'Mozilla/5.0 moon-deploy-check' "https://wkapp.com/moon-calendar/$f" | grep -iE '^(HTTP|content-type|cache-control|x-proxy-cache)' || true
+done
+curl -sf -A 'Mozilla/5.0 moon-deploy-check' https://wkapp.com/moon-calendar/ | cmp - "$REPO/moon-calendar/index.html"
+echo "Moon calendar is live and matches the source"
+
 echo "Done: https://wkapp.com/45/"

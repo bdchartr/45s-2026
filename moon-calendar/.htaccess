@@ -1,0 +1,17 @@
+# Applies to this folder only.
+AddType application/manifest+json .webmanifest
+AddType font/woff2 .woff2
+DirectoryIndex index.html
+<IfModule mod_headers.c>
+  # The page, service worker and manifest are always checked for a newer copy.
+  <FilesMatch "\.(html|js|webmanifest)$">
+    Header set Cache-Control "no-cache, max-age=0, must-revalidate"
+  </FilesMatch>
+  # Icons, fonts and styles can be kept for a day.
+  <FilesMatch "\.(png|woff2|css)$">
+    Header set Cache-Control "public, max-age=86400"
+  </FilesMatch>
+</IfModule>
+<IfModule mod_expires.c>
+  ExpiresActive Off
+</IfModule>
