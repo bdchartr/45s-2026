@@ -63,9 +63,31 @@ final class GameRuntimeServiceTest extends TestCase
     // Guard checks
     // =========================================================================
 
+    public function testGameIsLockedInsideTheTransactionBeforeAnythingIsRead(): void
+    {
+        $calls = [];
+        $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static function (callable $cb) use (&$calls) {
+            $calls[] = 'begin';
+            return $cb();
+        });
+        $repo->method('lockGame')->willReturnCallback(static function (int $gameId) use (&$calls): void {
+            $calls[] = 'lock ' . $gameId;
+        });
+        $repo->method('findGameState')->willReturnCallback(static function () use (&$calls): ?array {
+            $calls[] = 'read';
+            return null;
+        });
+
+        (new GameRuntimeService($repo))->handle(new ActionCommand(7, 0, 'discard_cards', ['cards' => []]));
+
+        $this->assertSame(['begin', 'lock 7', 'read'], $calls);
+    }
+
     public function testRejectsWhenGameDoesNotExist(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn(null);
 
         $result = (new GameRuntimeService($repo))
@@ -78,6 +100,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testRejectsWhenNotPlayersTurn(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 10, 'current_turn_seat' => 2, 'current_phase' => 'bidding',
             'dealer_seat' => 0,
@@ -93,6 +116,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testRejectsInvalidBidValue(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 11, 'current_turn_seat' => 0, 'current_phase' => 'bidding',
             'dealer_seat' => 0,
@@ -108,6 +132,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testRejectsUnsupportedAction(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 20, 'current_turn_seat' => 0, 'current_phase' => 'bidding',
             'dealer_seat' => 0,
@@ -222,6 +247,7 @@ final class GameRuntimeServiceTest extends TestCase
         // Dealer is seat 3. Numeric bids are not allowed on the dealer's initial turn —
         // the dealer must reject or concede.
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 15, 'current_turn_seat' => 3, 'current_phase' => 'bidding',
             'dealer_seat' => 3,
@@ -242,6 +268,7 @@ final class GameRuntimeServiceTest extends TestCase
     {
         // Seat 1 already bid 20. Seat 2 (non-dealer) tries to bid 20 — not allowed.
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 16, 'current_turn_seat' => 2, 'current_phase' => 'bidding',
             'dealer_seat' => 3,
@@ -262,6 +289,7 @@ final class GameRuntimeServiceTest extends TestCase
     {
         // Seat 1 bid 25. Seat 2 tries to bid 20 — must be higher than 25.
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 17, 'current_turn_seat' => 2, 'current_phase' => 'bidding',
             'dealer_seat' => 3,
@@ -282,6 +310,7 @@ final class GameRuntimeServiceTest extends TestCase
     {
         // Seat 1 bid 25. Dealer (seat 3) tries to bid 20 — numeric bids not allowed for dealer.
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 18, 'current_turn_seat' => 3, 'current_phase' => 'bidding',
             'dealer_seat' => 3,
@@ -305,6 +334,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testDeclareTrumpRejectsWrongPhase(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 30, 'current_turn_seat' => 0, 'current_phase' => 'bidding',
             'dealer_seat' => 0,
@@ -373,6 +403,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testDiscardRejectsWrongPhase(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 40, 'current_turn_seat' => 0, 'current_phase' => 'bidding',
             'dealer_seat' => 0,
@@ -654,6 +685,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testPlayCardRejectsWrongPhase(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 50, 'current_turn_seat' => 0, 'current_phase' => 'bidding',
             'dealer_seat' => 0,
@@ -669,6 +701,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testPlayCardRejectsInvalidCardCode(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 51, 'current_turn_seat' => 0, 'current_phase' => 'trick_play',
             'dealer_seat' => 0,
@@ -894,6 +927,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testNonDealerCannotReject(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 91, 'current_turn_seat' => 2, 'current_phase' => 'bidding',
             'dealer_seat' => 3,
@@ -914,6 +948,7 @@ final class GameRuntimeServiceTest extends TestCase
     {
         // All previous seats passed — dealer can't reject what doesn't exist.
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 92, 'current_turn_seat' => 3, 'current_phase' => 'bidding',
             'dealer_seat' => 3,
@@ -933,6 +968,7 @@ final class GameRuntimeServiceTest extends TestCase
     public function testDealerCannotReject30For60(): void
     {
         $repo = $this->createMock(GameRepository::class);
+        $repo->method('withTransaction')->willReturnCallback(static fn(callable $cb) => $cb());
         $repo->method('findGameState')->willReturn([
             'id' => 93, 'current_turn_seat' => 3, 'current_phase' => 'bidding',
             'dealer_seat' => 3,

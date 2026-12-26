@@ -903,21 +903,10 @@ final class Routes
                 return $json($response, ['ok' => true, 'seat' => $existingSeat, 'invited' => true]);
             }
 
-            $seat = $repo->findOpenHumanSeat($gameId);
+            $seat = $repo->joinOpenSeat($gameId, $userId);
             if ($seat === null) {
                 return $json($response, ['ok' => false, 'error' => 'No open human seat found or user is not invited'], 409);
             }
-
-            $assigned = $repo->assignUserToSeat($gameId, $seat, $userId);
-            if (!$assigned) {
-                return $json($response, ['ok' => false, 'error' => 'Seat assignment failed'], 409);
-            }
-
-            $repo->appendEvent($gameId, 'player_joined', $seat, [
-                'user_id' => $userId,
-                'seat' => $seat,
-                'at' => gmdate('c'),
-            ]);
 
             return $json($response, ['ok' => true, 'seat' => $seat]);
         });

@@ -35,7 +35,20 @@ final class GameRuntimeService
         $this->validator = new LegalMoveValidator($this->ranker);
     }
 
+    /**
+     * Carries out one action. Actions on the same game run one at a time, and
+     * each one reads the game only after the one before it has finished.
+     */
     public function handle(ActionCommand $command): ActionResult
+    {
+        return $this->games->withTransaction(function () use ($command): ActionResult {
+            $this->games->lockGame($command->gameId);
+
+            return $this->handleLocked($command);
+        });
+    }
+
+    private function handleLocked(ActionCommand $command): ActionResult
     {
         $state = $this->games->findGameState($command->gameId);
         if ($state === null) {
