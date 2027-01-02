@@ -1,6 +1,6 @@
 <template>
   <main class="app">
-    <h1>Forty-Fives</h1>
+    <h1>45s</h1>
     <p>Scaffold complete. Backend and PWA shell are wired.</p>
   </main>
 </template>

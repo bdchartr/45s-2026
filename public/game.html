@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>45</title>
+  <title>45s</title>
   <style>
     @import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Work+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
 
@@ -1272,7 +1272,7 @@
   <div class="shell">
     <header class="topbar">
       <div>
-        <h1 class="title"><span class="title-suit">♣</span><span class="title-suit red">♦</span> 45 <span class="title-suit red">♥</span><span class="title-suit">♠</span></h1>
+        <h1 class="title"><span class="title-suit">♣</span><span class="title-suit red">♦</span> 45s <span class="title-suit red">♥</span><span class="title-suit">♠</span></h1>
         <div class="sub" id="gameMeta">Loading game...</div>
       </div>
       <div class="top-actions">
@@ -1280,7 +1280,7 @@
         <span class="chip" id="phaseMeta">—</span>
         <button class="secondary" id="chimeToggleBtn" title="Turn-chime on/off" aria-label="Turn chime">🔔</button>
         <button class="secondary" id="refreshBtn">Refresh</button>
-        <a href="/45/lobby.html">← Lobby</a>
+        <a href="lobby.html">← Lobby</a>
       </div>
     </header>
 
@@ -1330,16 +1330,16 @@
     </section>
   </div>
 
-  <script src="js/api.js"></script>
+  <script src="js/api.js?v=2"></script>
   <script src="js/sequencer.js"></script>
   <script src="player-modal.js"></script>
   <script>
-    window.APP_BASE_PATH  = '/45';
+    window.APP_BASE_PATH  = FF.basePath;
     window.APP_CSRF_TOKEN = '';
     window.APP_USER_ID    = null;
 
     const app = {
-      basePath: '/45',
+      basePath: FF.basePath,
       gameId: null,
       me: null,
       csrf: '',
@@ -1900,7 +1900,7 @@
 
     const CHIME_MUTE_KEY = 'wkapp45.turnChimeMuted';
     const REMINDER_MS = 120000;              // gentle re-ding after ~2 min of inaction
-    const TITLE_NORMAL = document.title;      // '45'
+    const TITLE_NORMAL = document.title;      // '45s'
     const TITLE_FLASH  = '▶ Your turn — 45s';
     const ACTIONABLE_PHASES = ['bidding', 'declare_trump', 'discard_phase', 'trick_play'];
 
@@ -3321,7 +3321,7 @@
             statusEl.innerHTML = '';
             statusEl.appendChild(document.createTextNode('You are not signed in. '));
             const a = document.createElement('a');
-            a.href = '/45/lobby.html?next=' + backTo;
+            a.href = app.basePath + '/lobby.html?next=' + backTo;
             a.textContent = 'Sign in to continue';
             statusEl.appendChild(a);
             statusEl.appendChild(document.createTextNode('.'));
@@ -4032,4 +4032,4 @@
     boot();
   </script>
 </body>
-</html>
+</html>

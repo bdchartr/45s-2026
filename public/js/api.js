@@ -6,6 +6,8 @@
  * supply the base path and a function that returns the current CSRF token.
  *
  * Public API (on window.FF):
+ *   FF.basePath                           '' at 45s.wkapp.com, '/45' at wkapp.com/45/
+ *   FF.safeNext(raw)                      → a page of the game to go to after sign-in, or null
  *   FF.init({ basePath, getCsrfToken })
  *   FF.api(path, method, body, withCsrf)  → Promise<data>
  *   FF.createRefreshGuard(fn)             → guardedFn
@@ -21,13 +23,27 @@
 
   var FETCH_TIMEOUT_MS = 10000;
 
-  var _basePath      = '';
+  // The folder this page is in: the same code serves both addresses.
+  var basePath = global.location ? global.location.pathname.replace(/\/[^\/]*$/, '') : '';
+
+  /**
+   * Where to go after sign-in: only a page of this game. Links made at the old
+   * address (/45/game.html?…) work at the new one.
+   * @param {*} raw - the 'next' query parameter
+   * @returns {string|null}
+   */
+  function safeNext(raw) {
+    var m = typeof raw === 'string' && /^(?:\/45)?\/((?:lobby|game|player|admin)\.html(?:[?#].*)?)$/.exec(raw);
+    return m ? basePath + '/' + m[1] : null;
+  }
+
+  var _basePath      = basePath;
   var _getCsrfToken  = function () { return ''; };
 
   /**
    * Configure the shared wrapper.
    * @param {object} opts
-   * @param {string} opts.basePath       - e.g. '/45'
+   * @param {string} opts.basePath       - defaults to FF.basePath
    * @param {function} opts.getCsrfToken - returns the current CSRF token string
    */
   function init(opts) {
@@ -134,6 +150,8 @@
   }
 
   global.FF = {
+    basePath:           basePath,
+    safeNext:           safeNext,
     init:               init,
     api:                api,
     createRefreshGuard: createRefreshGuard,

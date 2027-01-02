@@ -1,8 +1,43 @@
+# The web folder of 45s: all that 45s.wkapp.com serves. At the old address,
+# wkapp.com/45/, this applies to /45/public/ and ../.htaccess to the rest.
+Options -Indexes
+DirectoryIndex index.php
+
 <IfModule mime_module>
 	AddHandler application/x-httpd-ea-php84 .php .php8 .phtml
 </IfModule>
 
-RewriteEngine On
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ index.php [QSA,L]
+<FilesMatch "^\.(?!well-known$)|^error_log$|\.(bak|orig|swp|log)$|~$">
+  Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+
+  # Force HTTPS (wkapp.com's own .htaccess doesn't reach 45s.wkapp.com).
+  # /.well-known/ stays on http for certificate renewals.
+  RewriteCond %{HTTP_HOST} ^45s\.wkapp\.com$ [NC]
+  RewriteCond %{HTTPS} off
+  RewriteCond %{HTTP:X-Forwarded-Proto} !https
+  RewriteCond %{REQUEST_URI} !^/\.well-known/
+  RewriteRule ^ https://45s.wkapp.com%{REQUEST_URI} [L,R=301]
+
+  # Nobody should be at /45/public/…; send them to the page's real address.
+  RewriteCond %{THE_REQUEST} \s/45/public/
+  RewriteRule ^(.*)$ /45/$1 [L,R=302]
+
+  RewriteCond %{REQUEST_URI} !^/\.well-known/
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule ^ index.php [QSA,L]
+</IfModule>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  # Pages and scripts are always checked for a newer copy, by browsers and by
+  # the host's NGINX cache.
+  <FilesMatch "\.(html|js)$">
+    Header set Cache-Control "no-cache"
+    Header set X-Accel-Expires "0"
+  </FilesMatch>
+</IfModule>

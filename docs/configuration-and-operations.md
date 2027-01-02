@@ -4,6 +4,9 @@ Last updated: 2026-04-20 (social auth)
 
 ## Application URLs
 
+(The same pages are at https://45s.wkapp.com/ without the `/45`, once that address is set up:
+see [move-to-45s.md](move-to-45s.md). Paths below are as at wkapp.com.)
+
 - Root / Lobby: https://wkapp.com/45/lobby.html
 - Game board: https://wkapp.com/45/game.html?game_id={id}
 - Player profile: https://wkapp.com/45/player.html?user_id={id}
@@ -41,9 +44,9 @@ SSHes to the server, which then:
 
 1. pulls `main` into `~/repos/45s-2026` (`~/bin/deploy-45`)
 2. runs `scripts/server-deploy.sh` from the repo: `composer install --no-dev`,
-   copies the app into `~/public_html/45` (never deletes files, never touches
+   copies the app into `~/public_html/45`, and into `~/45s` if it exists (never deletes files, never touches
    `server/config.php`), runs `sql/schema.sql` and every `sql/migrate_*.sql`
-   (all idempotent), purges the NGINX cache and checks `/45/health`.
+   (all idempotent), purges the NGINX cache and checks `/health` at each address.
 
 To redeploy without a new commit: Actions tab > Deploy > Run workflow, or
 `./scripts/deploy.sh` (runs `ssh wkapp '~/bin/deploy-45'`). Both deploy
@@ -168,7 +171,7 @@ How it works:
 ### Facebook Login (infrastructure ready, not activated)
 
 1. Meta for Developers → create Web app → note App ID
-2. App Domains: `wkapp.com`; Site URL: `https://wkapp.com/45/`
+2. App Domains: `45s.wkapp.com`; Site URL: `https://45s.wkapp.com/`
 3. Add App ID to `server/config.php` → `auth.facebook_app_id`
 
 Verification: backend calls `https://graph.facebook.com/me?fields=id,name,...` with the access token and confirms the returned user ID matches the client's claim.
@@ -177,7 +180,7 @@ Verification: backend calls `https://graph.facebook.com/me?fields=id,name,...` w
 
 Requires Apple Developer Program ($99/yr). Steps:
 1. Apple Developer → Identifiers → Services IDs → create new (type: Services ID)
-2. Enable "Sign In with Apple"; configure domain `wkapp.com`; return URL `https://wkapp.com/45/lobby.html`
+2. Enable "Sign In with Apple"; configure domain `45s.wkapp.com`; return URL `https://45s.wkapp.com/lobby.html`
 3. Apple will ask you to verify domain ownership via a file at `/.well-known/apple-developer-domain-association.txt`
 4. Add the Services ID to `server/config.php` → `auth.apple_service_id`
 
@@ -282,7 +285,7 @@ The AI also respects the dealer steal: when the AI is the dealer and its compute
 - DB-backed endpoints require `server/config.php` with `db.username` and `db.password` keys.
 - All state-changing routes require CSRF token in `X-CSRF-Token` header; obtain from `GET /api/auth/me`.
 - Admin and stats APIs require authenticated session with owner/admin role.
-- Root browser traffic redirects to `/45/lobby.html`.
+- Root browser traffic redirects to `lobby.html` at the same address.
 - Static frontend HTML lives exclusively in `public/` (`game.html`, `lobby.html`, `admin.html`, `player.html`). The root `.htaccess` rewrites bare URLs like `/45/game.html` → `public/game.html` transparently.
 - Board polls `get_state` every 2 seconds.
 

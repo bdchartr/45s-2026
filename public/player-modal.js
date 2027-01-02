@@ -2,7 +2,7 @@
  * player-modal.js
  * Shared player profile modal for lobby and game pages.
  *
- * Requires window.APP_BASE_PATH (e.g. "/45s") and window.APP_CSRF_TOKEN
+ * Requires window.APP_BASE_PATH (FF.basePath) and window.APP_CSRF_TOKEN
  * to be set by the host page before this script runs.
  *
  * Public API:

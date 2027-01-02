@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>45</title>
+  <title>45s</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=Work+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
@@ -1218,7 +1218,7 @@
     <!-- Masthead topbar -->
     <header class="lv-topbar">
       <div class="lv-brand">
-        <span>45</span>
+        <span>45s</span>
         <span class="lv-brand-sub">The Lobby</span>
       </div>
       <div class="lv-user-area">
@@ -1336,7 +1336,7 @@
   <!-- Legacy compat: authStatus referenced by logoutUser -->
   <div id="authStatus" style="display:none"></div>
 
-  <script src="js/api.js"></script>
+  <script src="js/api.js?v=2"></script>
   <script src="player-modal.js"></script>
   <script>
     const state = {
@@ -1345,7 +1345,7 @@
       displayName: null,
       role: null,
       csrfToken: '',
-      basePath: '/45',
+      basePath: FF.basePath,
       nextPath: null,
       lobbyUsers: [],
     };
@@ -1355,7 +1355,7 @@
       getCsrfToken: function () { return state.csrfToken; },
     });
 
-    window.APP_BASE_PATH  = '/45';
+    window.APP_BASE_PATH  = FF.basePath;
     window.APP_CSRF_TOKEN = '';
     window.APP_USER_ID    = null;
 
@@ -1394,8 +1394,7 @@
     }
 
     function safeNextPath(raw) {
-      if (!raw || typeof raw !== 'string') return null;
-      return raw.startsWith('/45/') ? raw : null;
+      return FF.safeNext(raw);
     }
 
     // ── Auth tab switcher (welcome view) ─────────────────────────────────────
@@ -1533,7 +1532,7 @@
         AppleID.auth.init({
           clientId:    serviceId,
           scope:       'name email',
-          redirectURI: window.location.origin + '/45/lobby.html',
+          redirectURI: window.location.origin + state.basePath + '/lobby.html',
           usePopup:    true,
         });
         const btn = byId('apple-btn');

@@ -1,0 +1,30 @@
+# wkapp.com/45/ after the move to https://45s.wkapp.com/.
+# scripts/server-deploy.sh installs this as public_html/45/.htaccess when its
+# OLD_ADDRESS is "redirect".
+#
+# Pages go to the new address, query and all, so old links and invitations
+# work. /45/api/ keeps answering, so a game that was open during the move can
+# be finished in its tab. Temporary (302) redirects, so this can be undone.
+Options -Indexes
+DirectoryIndex index.php
+
+<IfModule mime_module>
+  AddHandler application/x-httpd-ea-php84 .php .php8 .phtml
+</IfModule>
+
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /45/
+
+  RewriteRule ^(app|docs|scripts|sql|server|tests|vendor|\.claude)(/|$) - [F,L]
+  RewriteRule ^(composer\.(json|lock)|phpunit\.xml)$ - [F,L]
+  RewriteRule \.(md|sql|lock|dist)$ - [F,L]
+
+  RewriteRule ^(health$|api/) index.php [QSA,L]
+  # Images and scripts an open game still asks for.
+  RewriteRule ^player-modal\.js$ public/player-modal.js [L]
+  RewriteRule ^js/(.+)$ public/js/$1 [L]
+
+  RewriteCond %{REQUEST_URI} !^/45/(index\.php$|public/)
+  RewriteRule ^(.*)$ https://45s.wkapp.com/$1 [R=302,L]
+</IfModule>

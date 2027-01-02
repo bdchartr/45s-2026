@@ -117,11 +117,11 @@ final class Routes
             return $response->withHeader('Content-Type', 'application/json');
         });
 
-        $app->get('/', function (ServerRequestInterface $request, ResponseInterface $response): ResponseInterface {
+        $app->get('/', function (ServerRequestInterface $request, ResponseInterface $response) use ($app): ResponseInterface {
             $accept = strtolower($request->getHeaderLine('Accept'));
             if ($accept === '' || strpos($accept, 'text/html') !== false) {
                 return $response
-                    ->withHeader('Location', '/45/lobby.html')
+                    ->withHeader('Location', $app->getBasePath() . '/lobby.html')
                     ->withStatus(302);
             }
 
@@ -129,7 +129,7 @@ final class Routes
                 'ok' => true,
                 'service' => '45s-backend',
                 'message' => 'Service is running',
-                'health' => '/45/health',
+                'health' => $app->getBasePath() . '/health',
             ];
             $response->getBody()->write(json_encode($payload, JSON_THROW_ON_ERROR));
             return $response->withHeader('Content-Type', 'application/json');

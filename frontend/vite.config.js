@@ -8,7 +8,7 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'Forty-Fives',
+        name: '45s',
         short_name: '45s',
         start_url: '/45s/',
         display: 'standalone',

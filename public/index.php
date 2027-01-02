@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use FortyFives\Infrastructure\Http\Routes;
+use Slim\Exception\HttpException;
 use Slim\Factory\AppFactory;
 
 require dirname(__DIR__) . '/vendor/autoload.php';
@@ -26,7 +27,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
 }
 
 $app = AppFactory::create();
-$app->setBasePath((string) ($config['base_path'] ?? '/45'));
+$app->setBasePath((string) ($config['base_path'] ?? ''));
 $app->addBodyParsingMiddleware();
 $app->addRoutingMiddleware();
 
@@ -48,7 +49,22 @@ $app->add(function ($request, $handler) {
         ->withHeader('Content-Security-Policy', $csp)
         ->withHeader('X-Frame-Options', 'DENY')
         ->withHeader('X-Content-Type-Options', 'nosniff')
-        ->withHeader('Referrer-Policy', 'same-origin');
+        ->withHeader('Referrer-Policy', 'same-origin')
+        // Every answer is for one player at one moment. The host's NGINX cache
+        // doesn't reliably heed Cache-Control, so tell it in its own words too.
+        ->withHeader('Cache-Control', 'no-store')
+        ->withHeader('X-Accel-Expires', '0');
+});
+
+// An address that isn't one of ours is a 404, not a server error.
+$app->add(function ($request, $handler) use ($app) {
+    try {
+        return $handler->handle($request);
+    } catch (HttpException $e) {
+        $response = $app->getResponseFactory()->createResponse($e->getCode());
+        $response->getBody()->write((string) json_encode(['error' => $e->getMessage()]));
+        return $response->withHeader('Content-Type', 'application/json');
+    }
 });
 
 Routes::register($app, $config);
