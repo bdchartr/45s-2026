@@ -1244,7 +1244,9 @@
           <div class="create-card">
             <div class="create-header">
               <h3>Deal me in</h3>
-              <div class="pct-toggle">
+              <!-- The 4P/6P toggle is hidden until 6-player games work
+                   (issue #1). Without it every new game has 4 players. -->
+              <div class="pct-toggle" style="display:none">
                 <button class="pct-btn active" data-count="4" onclick="setPlayerCount(4)">4P</button>
                 <button class="pct-btn" data-count="6" onclick="setPlayerCount(6)">6P</button>
               </div>

@@ -765,6 +765,33 @@ class GameRepository
         return $row ? (int) $row['seat'] : null;
     }
 
+    /** Seat a user in the first open human seat. Returns the seat, or null if there is none. */
+    public function joinOpenSeat(int $gameId, int $userId): ?int
+    {
+        return $this->withTransaction(function () use ($gameId, $userId): ?int {
+            $this->lockGame($gameId);
+
+            // Already seated by another tap or tab a moment ago.
+            $seat = $this->findSeatForUser($gameId, $userId);
+            if ($seat !== null) {
+                return $seat;
+            }
+
+            $seat = $this->findOpenHumanSeat($gameId);
+            if ($seat === null || !$this->assignUserToSeat($gameId, $seat, $userId)) {
+                return null;
+            }
+
+            $this->appendEvent($gameId, 'player_joined', $seat, [
+                'user_id' => $userId,
+                'seat' => $seat,
+                'at' => gmdate('c'),
+            ]);
+
+            return $seat;
+        });
+    }
+
     public function assignUserToSeat(int $gameId, int $seat, int $userId): bool
     {
         $sql = 'UPDATE game_players
@@ -1088,9 +1115,13 @@ class GameRepository
         ]);
     }
 
+    /** Runs $callback in a transaction, or in the one already open. */
     public function withTransaction(callable $callback): mixed
     {
         $pdo = $this->db->pdo();
+        if ($pdo->inTransaction()) {
+            return $callback();
+        }
         $pdo->beginTransaction();
         try {
             $result = $callback();
@@ -1100,6 +1131,25 @@ class GameRepository
             $pdo->rollBack();
             throw $ex;
         }
+    }
+
+    /**
+     * Inside a transaction: wait until nobody else is changing this game, and
+     * keep others out until the transaction ends. Everything that writes to a
+     * game's cards, turn or events must call this first, before reading: moves
+     * can arrive at the same moment (all players discard at once), and event
+     * numbers and deck draws are worked out from what was read.
+     *
+     * SQLite (tests) locks the whole database on write, and has no FOR UPDATE.
+     */
+    public function lockGame(int $gameId): void
+    {
+        if ($this->db->driver() !== 'mysql') {
+            return;
+        }
+        $stmt = $this->db->pdo()->prepare('SELECT id FROM games WHERE id = :id FOR UPDATE');
+        $stmt->execute(['id' => $gameId]);
+        $stmt->fetchAll();
     }
 
     public function findGameState(int $gameId): ?array
